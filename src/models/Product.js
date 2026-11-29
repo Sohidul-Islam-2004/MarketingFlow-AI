@@ -15,6 +15,7 @@ const variantSchema = new Schema(
     name: { type: String, default: "Default" }, // "M", "L / Red"
     sku: { type: String, default: "" },
     price: { type: Number, default: null }, // empty = use the product price
+    values: { type: Schema.Types.Mixed, default: undefined }, // variant axes: { size: "M", colour: "Red" }
     onHand: { type: Number, default: 0 },
     reserved: { type: Number, default: 0 },
     available: { type: Number, default: 0 },
@@ -43,6 +44,13 @@ const productSchema = new Schema(
     storeText: { type: String, default: "" },
     offerFromStore: { type: Boolean, default: false }, // the offer is the website's sale (ends when the sale ends there) // the website's description (the AI reads it; the shop's own "description" is never overwritten)
     variants: { type: [variantSchema], default: [] },
+    businessTypeKey: { type: String, default: "" }, // which field template the product uses (services/taxonomy.js)
+    attributes: { type: Schema.Types.Mixed, default: {} }, // { fieldKey: value }: read copy of ProductAttributeValue
+    taxCategory: { type: String, default: "" },
+    weightKg: { type: Number, default: 0.5 },
+    regulated: { type: Schema.Types.Mixed, default: null }, // { prescription: true, approval: true } = order-blocking rules
+    status: { type: String, default: "active" }, // active | draft | archived
+    source: { type: String, default: "manual" },
   },
   options
 );

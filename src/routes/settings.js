@@ -17,6 +17,7 @@ router.get("/", handle(async (req, res) => {
     ai: { enabled: true, autoConfirm: true, tone: "friendly", handoffBelow: 60, knowledge: "", deliveryTime: "", handoffMessage: "", followUp: true, introOn: true, introText: "", ...(o.ai || {}), defaultIntro: DEFAULT_INTRO, ready: aiReady() },
     comments: { autoReply: true, sendDm: true, delaySec: 30, needApproval: false, hideSpam: false, blockedWords: [], ...(o.comments || {}) },
     zones: o.zones?.length ? o.zones : DEFAULT_ZONES,
+    commerce: o.commerce || {}, approvals: o.approvals || {}, support: o.support || {}, workspace: { timezone: o.timezone, currency: o.currency, country: o.country, uiLanguage: o.uiLanguage },
     usingDefaultZones: !o.zones?.length,
     districts: DISTRICT_NAMES,
   });
@@ -65,6 +66,7 @@ router.put("/ai", handle(async (req, res) => {
       handoffBelow: Math.max(0, Math.min(100, Number(b.handoffBelow) || 0)),
       knowledge: String(b.knowledge || "").slice(0, 20000), deliveryTime: String(b.deliveryTime || ""), handoffMessage: String(b.handoffMessage || ""),
       followUp: b.followUp === undefined ? true : !!b.followUp,
+      viaN8n: !!b.viaN8n,
       introOn: b.introOn === undefined ? true : !!b.introOn,
       introText: String(b.introText || "").trim() === DEFAULT_INTRO ? "" : String(b.introText || "").trim().slice(0, 500),
     },
@@ -82,6 +84,36 @@ router.post("/teach", handle(async (req, res) => {
   const entry = `${q ? `Q: ${q}\n` : ""}A: ${a}`;
   if (old.length + entry.length > 20000) throw fail(400, "Shop knowledge is full. Remove some old lines in Setup → Settings first");
   await Organization.updateOne({ _id: req.org }, { $set: { "ai.knowledge": `${old.trim()}\n\n${entry}`.trim() } });
+  res.json({ ok: true });
+}));
+
+// Order, stock, payment, return and risk policies
+router.put("/commerce", handle(async (req, res) => {
+  const b = req.body, n = (v, lo, hi, d) => Math.max(lo, Math.min(hi, Number.isFinite(Number(v)) && v !== "" ? Number(v) : d));
+  const set = {};
+  if (b.reserveMinutes !== undefined) set.reserveMinutes = n(b.reserveMinutes, 0, 43200, 2880);
+  if (b.deductAt !== undefined) { if (!["confirm", "paid", "ship"].includes(b.deductAt)) throw fail(400, "Choose when stock is deducted"); set.deductAt = b.deductAt; }
+  if (b.highValueOver !== undefined) set.highValueOver = n(b.highValueOver, 0, 1e9, 20000);
+  if (b.codVerify !== undefined) set.codVerify = !!b.codVerify;
+  if (b.duplicateHours !== undefined) set.duplicateHours = n(b.duplicateHours, 0, 720, 48);
+  if (b.returnDays !== undefined) set.returnDays = n(b.returnDays, 0, 365, 7);
+  if (b.returnNeedsProof !== undefined) set.returnNeedsProof = !!b.returnNeedsProof;
+  if (b.refundApproval !== undefined) set.refundApproval = !!b.refundApproval;
+  if (b.refundMfaOver !== undefined) set.refundMfaOver = n(b.refundMfaOver, 0, 1e9, 5000);
+  if (Array.isArray(b.riskHold)) set.riskHold = b.riskHold.filter((x) => ["Medium", "High", "Critical"].includes(x)).concat(["High", "Critical"]).filter((x, i, a) => a.indexOf(x) === i); // High and Critical always wait for a person
+  await Organization.updateOne({ _id: req.org }, { $set: Object.fromEntries(Object.entries(set).map(([k, v]) => [`commerce.${k}`, v])) });
+  res.json({ ok: true });
+}));
+router.put("/approvals", handle(async (req, res) => {
+  const set = Object.fromEntries(["content", "regulatedClaims"].filter((k) => req.body[k] !== undefined).map((k) => [`approvals.${k}`, !!req.body[k]]));
+  await Organization.updateOne({ _id: req.org }, { $set: set }); // ad activation and live ad changes always need approval
+  res.json({ ok: true });
+}));
+router.put("/support", handle(async (req, res) => {
+  const set = {};
+  for (const [k, lo, hi] of [["slaMinutes", 1, 10080], ["escalateMinutes", 1, 10080], ["failedAnswers", 1, 10]]) if (req.body[k] !== undefined) set[`support.${k}`] = Math.max(lo, Math.min(hi, Number(req.body[k]) || lo));
+  if (req.body.departments !== undefined) set["support.departments"] = toList(req.body.departments).slice(0, 20);
+  await Organization.updateOne({ _id: req.org }, { $set: set });
   res.json({ ok: true });
 }));
 

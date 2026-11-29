@@ -10,6 +10,8 @@ const userSchema = new Schema(
     passwordHash: { type: String, default: "", select: false }, // empty until the invite link is used
     resetTokenHash: { type: String, default: null, select: false }, // "set your password" link (invite / reset)
     resetExpiresAt: { type: Date, default: null },
+    mfaOn: { type: Boolean, default: false },
+    language: { type: String, default: "" },
     lastLoginAt: { type: Date, default: null },
     failedLogins: { type: Number, default: 0 },
     lockedUntil: { type: Date, default: null },

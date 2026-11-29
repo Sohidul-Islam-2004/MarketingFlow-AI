@@ -54,9 +54,12 @@ router.post("/:id/hide", handle(async (req, res) => {
   await engine.hideOnFacebook(req.org, c, true);
   c.status = "spam";
   c.note = "hidden by you";
+  c.actions.push({ action: "hide", by: req.user.name, at: new Date(), ref: c.commentId });
   await c.save();
   res.json(c);
 }));
+
+router.post("/:id/delete", handle(async (req, res) => res.json(await engine.removeOnPlatform(req.org, await findComment(req), req.user.name))));
 
 // Simulator: runs the whole engine without Facebook
 router.post("/simulate", handle(async (req, res) => {

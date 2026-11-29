@@ -13,6 +13,12 @@ const { decrypt } = require("../lib/crypto");
 const { fail } = require("../lib/errors");
 const { notify } = require("../lib/notify");
 const { PUBLIC_BASE_URL } = require("../config");
+const { CreativeAsset, PublishingAttempt } = require("../models");
+const creative = require("./creative");
+const storage = require("../platform/storage");
+const { withLock } = require("../platform/queue");
+const { runTenant } = require("../lib/tenant");
+const { emit } = require("../platform/events");
 const { releasePostMedia, sweepOldMedia } = require("./tempMedia");
 
 const MAX_TRIES = 3;
@@ -28,7 +34,8 @@ function captionFor(item) {
 
 async function mediaOf(item) {
   const rows = await MediaAsset.find({ _id: { $in: item.mediaIds }, organizationId: item.organizationId }).lean();
-  return item.mediaIds.map((id) => rows.find((m) => m._id === id)).filter(Boolean);
+  const library = await CreativeAsset.find({ _id: { $in: item.assetIds || [] }, organizationId: item.organizationId }).lean();
+  return [...item.mediaIds.map((id) => rows.find((m) => m._id === id)).filter(Boolean), ...library.map((a) => ({ _id: a._id, name: a.name, kind: a.kind, mimeType: a.mimeType, size: a.size, width: a.width, height: a.height, durationSec: a.durationSec, url: `/assets/${a._id}`, storageKey: a.file, problems: creative.publishProblems(a) }))];
 }
 
 // Problems that would make Meta reject the post. Shown before scheduling and stored on failure.
@@ -37,6 +44,9 @@ function checkPost(item, platform, media, schedule = false) {
   const problems = [];
   const text = captionFor(item);
   const videos = media.filter((m) => m.kind === "video");
+  for (const m of media) if (m.problems?.length) problems.push(`"${m.name}" ${m.problems.join(", ")}`);
+  if (item.format === "story") problems.push("Stories can't be published through the API for this account: use manual publishing");
+  if (text.length > 63206) problems.push("The text is too long");
   if (videos.length && media.length > 1) problems.push("Use either one video or images, not both");
   if (!text && !media.length) problems.push("Write a caption or add a photo");
   if (platform === "Instagram") {
@@ -63,10 +73,11 @@ async function uploadToFacebook(endpoint, token, media, fields, isVideo) {
   const url = publicUrl(media);
   if (url) return graph(endpoint, { token, method: "POST", base, body: { ...fields, [isVideo ? "file_url" : "url"]: url } });
   const file = path.join(UPLOAD_DIR, media.file || "");
-  if (!media.file || !fs.existsSync(file)) throw fail(400, `File missing: ${media.name}`);
+  const stored = media.storageKey ? await storage.get(media.storageKey) : null;
+  if (!stored && (!media.file || !fs.existsSync(file))) throw fail(400, `File missing: ${media.name}`);
   const form = new FormData();
   for (const [k, v] of Object.entries(fields)) form.append(k, String(v));
-  form.append("source", new Blob([fs.readFileSync(file)], { type: media.mimeType }), media.file);
+  form.append("source", new Blob([stored || fs.readFileSync(file)], { type: media.mimeType }), media.file || `${media._id}.${media.mimeType.split("/")[1]}`);
   const res = await fetch(`${base}${endpoint}?access_token=${encodeURIComponent(token)}`, { method: "POST", body: form });
   const json = await res.json().catch(() => ({}));
   if (!res.ok || json.error) throw fail(502, json.error?.message || `Upload failed (${res.status})`);
@@ -158,7 +169,17 @@ async function publishToInstagram(item, account, media, target) {
   return { postId, permalink: info.permalink || null };
 }
 
-async function publishItem(item) {
+// Why Meta refused, in words, and what to do next (FR-MKT-PUB-03, AC 8)
+const FAILURES = [
+  ["token", /expired|session|access token|190/i, "Connect the account again, then press Retry"], ["permission", /permission|\(#?(10|200|299)\)/i, "Connect again and allow publishing"],
+  ["rate", /limit|#4\b|#17\b|#32\b|#613/i, "It is tried again later by itself"], ["media", /image|photo|video|format|size|aspect|duration|container/i, "Edit the post and use another file or size"],
+  ["text", /caption|too long|character/i, "Edit the text"], ["account", /restrict|disabled|blocked|spam/i, "Meta restricted the account: publish by hand or ask Meta Support"], ["network", /reach|took too long|timeout|50\d/i, "It is tried again by itself"],
+];
+function classifyFailure(message) { const f = FAILURES.find(([, re]) => re.test(message)); return { kind: f?.[0] || "other", nextAction: f?.[2] || "Edit the post, press Retry, or publish by hand" }; }
+
+// Only one process works on a post, and every target remembers its post id: a retry never posts twice
+const publishItem = (item) => withLock(`publish:${item._id}`, 120000, () => runTenant(item.organizationId, () => publishNow(item)));
+async function publishNow(item) {
   const media = await mediaOf(item);
   let retryLater = false, stillProcessing = false;
   for (const t of item.targets) {
@@ -176,9 +197,18 @@ async function publishItem(item) {
       if (problems.length) { Object.assign(t, { status: "failed", attempts: MAX_TRIES, error: problems.join("; ") }); continue; }
       const r = account.platform === "Instagram" ? await publishToInstagram(item, account, media, t) : await publishToFacebook(item, account, media);
       if (r.processing) { t.status = "processing"; stillProcessing = true; }
-      else Object.assign(t, { status: "published", postId: r.postId, permalink: r.permalink, error: null });
+      else {
+        Object.assign(t, { status: "published", postId: r.postId, permalink: r.permalink, error: null });
+        item.markModified("targets");
+        await item.save(); // saved at once: a crash after this point can't post again
+        await PublishingAttempt.create({ organizationId: item.organizationId, contentId: item._id, target: t.accountName, idemKey: `${item._id}:${t.accountId}`, ok: true, postId: r.postId });
+        if (item.firstComment) await graph(`/${r.postId}/comments`, { token: decrypt(account.accessToken), method: "POST", body: { message: item.firstComment } }).catch((e) => console.warn("first comment:", e.message));
+      }
     } catch (e) {
       t.attempts += 1;
+      const c = classifyFailure(e.message);
+      await PublishingAttempt.create({ organizationId: item.organizationId, contentId: item._id, target: t.accountName, idemKey: `${item._id}:${t.accountId}`, ok: false, error: e.message, errorClass: c.kind, nextAction: c.nextAction });
+      if (["token", "permission", "account", "text", "media"].includes(c.kind)) t.attempts = MAX_TRIES; // trying again can't help
       t.error = e.message;
       t.status = t.attempts >= MAX_TRIES ? "failed" : "pending";
       if (t.status === "pending") retryLater = true;
@@ -194,7 +224,7 @@ async function publishItem(item) {
     item.nextTryAt = null;
     const failed = item.targets.filter((t) => t.status === "failed");
     item.lastError = failed.map((t) => `${t.accountName}: ${t.error}`).join(" | ") || null;
-    if (failed.length) await notify(item.organizationId, `Post failed: ${item.title || "untitled"}`, item.lastError, "content");
+    if (failed.length) await emit(item.organizationId, "post.failed", { contentId: item._id, title: item.title, target: failed.map((t) => t.accountName).join(", "), error: item.lastError }, { id: `failed:${item._id}:${Date.now()}` });
     if (ok) await startPostOffer(item);
     await releasePostMedia(item); // the photos were sent (or can't be): delete them
   }
@@ -219,7 +249,7 @@ async function startPostOffer(item) {
 
 // Picks scheduled posts one by one. The lock stops two servers publishing the same post.
 async function publishDuePosts() {
-  await sweepOldMedia().catch((e) => console.error("media sweep:", e.message));
+  await require("../lib/tenant").runSystem(sweepOldMedia).catch((e) => console.error("media sweep:", e.message));
   const now = new Date();
   for (let i = 0; i < 20; i++) {
     const item = await ContentItem.findOneAndUpdate(
@@ -234,9 +264,9 @@ async function publishDuePosts() {
     if (!item) return;
     await publishItem(item).catch(async (e) => {
       console.error("publish:", e.message);
-      await ContentItem.updateOne({ _id: item._id }, { lockedUntil: null, nextTryAt: new Date(Date.now() + 2 * 60e3) });
+      await ContentItem.updateOne({ _id: item._id, organizationId: item.organizationId }, { lockedUntil: null, nextTryAt: new Date(Date.now() + 2 * 60e3) });
     });
   }
 }
 
-module.exports = { checkItem, publishDuePosts, captionFor, scheduleOnFacebook, cancelOnFacebook };
+module.exports = { classifyFailure, checkItem, publishDuePosts, captionFor, scheduleOnFacebook, cancelOnFacebook };

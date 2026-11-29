@@ -1,0 +1,53 @@
+# Operations
+
+## Before production
+
+| Check | Where |
+|---|---|
+| `SANDBOX_MODE=off`, `AI_BENCHMARK_GATE=on`, `ALLOW_SIGNUP` as wanted | `.env` |
+| `PUBLIC_BASE_URL` (https) and a reverse proxy / tunnel in front of `mf2-web` | `.env` |
+| Super Admin has two-step login; `SEED_ADMIN_PASSWORD` changed in the app and emptied in `.env` | Workspace → Security |
+| n8n licence confirmed in writing (SRS 12.4) | license@n8n.io |
+| Meta Business Verification and App Review | developers.facebook.com |
+| SMTP, payment gateways, couriers set to live | `.env`, Payments → Gateways, Fulfilment → Couriers |
+| Benchmark run on the production GPU, content rated by people | Super Admin → AI → Benchmark |
+| `TOKEN_ENC_KEY` stored in a safe place. Without it saved tokens can't be read | password manager |
+| Managed MongoDB replica set (3 nodes), Redis with persistence, S3 storage | `DATABASE_URL`, `REDIS_URL`, `S3_*` |
+
+## Scaling
+
+`web` and `worker` are stateless: run more of both behind a load balancer (remove `container_name` and the fixed port, share the `uploads` volume or set S3). Queues have a fair share per shop. AI servers scale alone: add vLLM (`VLLM_URL`) and its models in Super Admin → AI. Reports can read from a MongoDB secondary (`readPreference=secondaryPreferred` in a separate `DATABASE_URL`). Every big collection has `organizationId` first in its indexes, which is also the shard key.
+
+## Backup and restore
+
+```bash
+# every night (cron); keep 14 days, copy off the machine
+docker exec mf2-mongo mongodump --archive --gzip --oplog > backup-$(date +%F).gz
+docker run --rm -v marketingflow-ai-v2_minio_data:/d -v "$PWD":/b alpine tar czf /b/files-$(date +%F).tgz -C /d .
+# restore into an empty database, then start the app
+docker exec -i mf2-mongo mongorestore --archive --gzip --oplogReplay --drop < backup-2026-11-30.gz
+```
+
+Point-in-time: keep the oplog (`mongodump --oplog` nightly + oplog tailing) or use a managed cluster with PITR. **Test the restore every quarter** on another machine: log in, open an order, open a file, send a test chat. Redis holds queues and cache only; losing it loses waiting jobs (webhooks are saved in MongoDB and recovered by WF-SYS-001).
+
+## Incidents
+
+| Sign | Do |
+|---|---|
+| AI answers go to people, "No AI model is running" | `docker logs mf2-ollama`, `docker exec mf2-ollama ollama ps`; chats, orders and inventory keep working |
+| n8n down | Nothing is lost: steps run in the worker. After it is back nothing has to be done |
+| Automation → Problems grows | open the error, fix the cause, press Retry |
+| Posts fail with "token" | Setup → Health → the account → Connect again |
+| A number at Meta is restricted | the Health page shows it; automation for it stops; use Meta Business Support |
+| Redis full | `docker exec mf2-redis redis-cli info memory`; policy is noeviction on purpose |
+| Suspicious login | Workspace → Audit; Team → disable the person; they are logged out within 15 seconds |
+| Someone asks to be deleted | Workspace → Audit → Data → Erase a person |
+| Paid AI expense is not 0 | Super Admin → AI → Costs / Paid lock → Revoke |
+
+## Monitoring
+
+`/api/ready` (database, Redis) for the load balancer. Super Admin → Platform: queues, webhooks, publishing, accounts, workflow runs, dead letters. Super Admin → AI → Costs: latency, errors, cache, cost per shop. Logs go to stdout: ship them with your log agent. Every response has `X-Request-Id`, which is also in the audit log.
+
+## Data retention (days, per shop in Workspace → Audit → Data)
+
+Webhook payloads 14, workflow runs 90, notifications 90, competitor captures 180, outbound messages 180, AI usage 400, conversations and audit: kept. A shop can change them.

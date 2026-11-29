@@ -130,7 +130,7 @@ function changeStatus(o, to, done) {
   }
   if (to === "returned") {
     return openModal({ title: "Parcel returned", buttons: [["ok", "Save return", "danger"]],
-      body: `<label>Reason</label><input name="note" placeholder="Customer refused"><label class="check mt"><input type="checkbox" name="restock" checked> Put the items back in stock</label>`,
+      body: `<label>Reason</label><input name="note" placeholder="Customer refused"><p class="small muted mt">The parcel waits in Returns for an inspection before its items can be sold again.</p>`,
       onSubmit: (d) => send(d) });
   }
   return send();

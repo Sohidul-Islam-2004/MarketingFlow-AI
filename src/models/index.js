@@ -19,4 +19,7 @@ module.exports = {
   ProcessedEvent: require("./ProcessedEvent"),
   ShopScan: require("./ShopScan"),
   StoreLink: require("./StoreLink"),
+  ...require("./domains/platform"),
+  ...require("./domains/commerce"),
+  ...require("./domains/marketing"),
 };

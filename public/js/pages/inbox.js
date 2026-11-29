@@ -2,7 +2,7 @@
 // Refreshes every 5 seconds while the page is open (the server answers "nothing new" when nothing changed).
 // On a phone you see one part at a time: chat list -> chat -> order.
 import { get, post, put, del } from "../api.js";
-import { esc, taka, dateTime, shortTime, onAction, openModal, closeModal, toast, orderPill, $, confirmBox, debounce, icon, loading, options, moreMenu } from "../ui.js";
+import { esc, taka, dateTime, shortTime, onAction, openModal, closeModal, toast, orderPill, $, confirmBox, debounce, icon, loading, moreMenu } from "../ui.js";
 import { itemRow, readItems, districtList } from "../shared.js";
 import { pickPhoto, shrinkPhoto } from "../photo.js";
 import { updateCounts } from "../app.js";
@@ -32,6 +32,11 @@ export async function render(root, params) {
     teach: (el) => teachAI(Number(el.dataset.i)),
     quick: (el) => { if (!state.chat?.simulator) return; $("#replyBox").value = el.dataset.text; return sendReply(); },
     aiToggle: async () => { await post(`/api/inbox/${state.openId}/ai`, { on: state.chat.aiPaused }); refreshAll(); },
+    assign: async () => {
+      const agents = await get("/api/support/agents");
+      openModal({ title: "Assign", body: `<label>Person</label><select name="userId"><option value="auto">Automatic</option>${agents.map((a) => `<option value="${a._id}">${esc(a.name)}</option>`).join("")}</select><label class="mt">Priority</label><select name="priority">${["low", "normal", "high", "urgent"].map((x) => `<option>${x}</option>`).join("")}</select><label class="mt">Department</label><input name="department" value="${esc(state.chat?.department || "")}">`, onSubmit: async (f) => { await post(`/api/inbox/${state.openId}/assign`, f); toast("Assigned"); state.chat = null; await refreshAll(); } });
+    },
+    useSuggestion: () => { $("#replyBox").value = state.chat.suggestion.text; $("#replyBox").focus(); },
     closeChat: async () => { await post(`/api/inbox/${state.openId}/status`, { status: state.chat.status === "closed" ? "open" : "closed" }); refreshAll(); },
     deleteChat: async () => { if (!(await confirmBox("Delete this test chat?", "Delete"))) return; await del(`/api/inbox/${state.openId}`); state.openId = null; state.chat = null; $("#inbox").classList.remove("show-chat", "show-order"); refreshAll(); },
     suggest: async (el) => {
@@ -81,7 +86,7 @@ const face = (c) => `<div class="face" style="--h:${hue(c._id)}">${c.avatar ? `<
 async function drawList() {
   const data = await get(`/api/inbox?tab=${state.tab}&q=${encodeURIComponent(state.q)}`);
   if (!$("#chatList")) return; // you left the page
-  $("#tabs").innerHTML = [["open", "Open"], ["needs_human", `Needs you${data.needsHuman ? ` (${data.needsHuman})` : ""}`], ["closed", "Closed"]]
+  $("#tabs").innerHTML = [["open", "Open"], ["needs_human", `Needs you${data.needsHuman ? ` (${data.needsHuman})` : ""}`], ["mine", "Mine"], ["closed", "Closed"]]
     .map(([k, l]) => `<button class="tab ${state.tab === k ? "on" : ""}" data-action="tab" data-tab="${k}">${l}</button>`).join("");
   // like a messaging app: name and time, the last message, then who is answering
   $("#chatList").innerHTML = data.rows.map((c) => `
@@ -118,7 +123,7 @@ async function drawChat(quiet = false) {
         ${c.aiOn === false
           ? `<a class="btn sm light" href="#settings?tab=ai" title="The AI is off for all chats">🤖 AI off · Settings</a>`
           : `<button class="btn sm ${c.aiPaused ? "" : "light"}" data-action="aiToggle">${c.aiPaused ? "🤖 Turn AI on" : "✋ Take over"}</button>`}
-        ${moreMenu(`<button type="button" class="menu-item" data-action="closeChat">${c.status === "closed" ? "Reopen chat" : "Close chat"}</button>${c.simulator ? `<button type="button" class="menu-item danger" data-action="deleteChat">Delete test chat</button>` : ""}`)}</div></div>
+        ${moreMenu(`<button type="button" class="menu-item" data-action="assign">Assign…</button><button type="button" class="menu-item" data-action="closeChat">${c.status === "closed" ? "Reopen chat" : "Close chat"}</button>${c.simulator ? `<button type="button" class="menu-item danger" data-action="deleteChat">Delete test chat</button>` : ""}`)}</div></div>
     <div class="messages" id="messages">${c.messages.map((m, i) => bubble(m, c.simulator, i)).join("")}</div>
     <div class="composer">
       ${c.simulator
@@ -137,7 +142,8 @@ function bubble(m, simulator, i) {
   const who = { customer: "Customer", ai: "AI", agent: "You", system: "" }[m.from];
   const photo = m.image ? `<a href="${esc(m.image)}" target="_blank" rel="noopener"><img class="msg-photo" src="${esc(m.image)}" alt="photo" onerror="this.replaceWith('📷 photo (link expired)')"></a>` : "";
   const buttons = m.buttons?.length ? `<div class="quick">${m.buttons.map((b) => `<button type="button" class="quick-btn" ${simulator ? `data-action="quick" data-text="${esc(b)}"` : "disabled"}>${esc(b)}</button>`).join("")}</div>` : "";
-  return `<div class="bubble ${m.from}">${photo}${m.image && /^\[image/.test(m.text) ? "" : esc(m.text)}${m.error ? `<div class="error">Not delivered: ${esc(m.error)}</div>` : ""}${buttons}<small>${who} ${dateTime(m.at)}${m.from === "agent" && !m.image ? ` · <a href="#" class="teach-link" data-action="teach" data-i="${i}">🧠 Teach AI</a>` : ""}</small></div>`;
+  const via = m.meta?.via ? ` · ${esc(m.meta.via)}${m.meta.confidence != null ? ` ${m.meta.confidence}%` : ""}${m.meta.sources?.length ? ` · ${m.meta.sources.length} source(s)` : ""}` : "";
+  return `<div class="bubble ${m.from}">${photo}${m.image && /^\[image/.test(m.text) ? "" : esc(m.text)}${m.error ? `<div class="error">Not delivered: ${esc(m.error)}</div>` : ""}${buttons}<small>${who} ${dateTime(m.at)}${via}${m.from === "agent" && !m.image ? ` · <a href="#" class="teach-link" data-action="teach" data-i="${i}">🧠 Teach AI</a>` : ""}</small></div>`;
 }
 
 // The shop answered something the AI didn't know: save the question + answer so the AI answers it next time
@@ -189,6 +195,8 @@ function drawSidePanel(c) {
   const placed = d.status === "placed";
   $("#sidePanel").innerHTML = `
     <button class="btn sm light order-btn" data-action="toggleOrder">✕ Close</button>
+    ${c.suggestion?.text ? `<div class="box"><h4>AI suggestion (${c.suggestion.confidence ?? "?"}%)</h4><p>${esc(c.suggestion.text)}</p><button class="btn sm mt" data-action="useSuggestion">Use</button></div>` : ""}
+    ${c.summary || c.department || c.slaDueAt ? `<div class="box"><h4>For the agent</h4>${c.summary ? `<p>${esc(c.summary)}</p>` : ""}<p class="small muted">${esc([c.department, c.priority, c.language].filter(Boolean).join(" · "))}${c.slaDueAt ? ` · answer by ${shortTime(c.slaDueAt)}` : ""}</p>${c.customerId ? `<a class="small" href="#crm?tab=people">CRM</a>` : ""}</div>` : ""}
     <div class="box"><h4>Order in this chat ${placed ? "· ✅ placed" : d.status === "awaiting_confirm" ? "· waiting for Confirm" : ""}</h4>
       ${placed ? `<p>Order <b>${esc(d.orderNo)}</b> was created.</p>` : `
         ${(d.items || []).map((i) => `<div class="line"><span>${esc(i.name)}${i.variantName ? ` (${esc(i.variantName)})` : ""} × ${i.qty}</span><b>${taka(i.price * i.qty)}</b></div>`).join("") || `<p class="small muted">No products yet.</p>`}

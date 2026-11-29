@@ -27,7 +27,7 @@ export async function render(root) {
     const item = posts.find((p) => p._id === id);
     const time = item?.scheduledAt ? new Date(item.scheduledAt) : new Date(new Date().setHours(19, 0, 0, 0));
     const when = new Date(`${day.dataset.day}T${String(time.getHours()).padStart(2, "0")}:${String(time.getMinutes()).padStart(2, "0")}`);
-    try { await post(`/api/content/${id}/move`, { scheduledAt: when.toISOString() }); toast("Moved"); } catch (err) { toast(err.message, true); }
+    try { await post(`/api/content/${id}/move`, { scheduledAt: when.toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone }); toast("Moved"); } catch (err) { toast(err.message, true); }
     draw(root);
   });
   await draw(root);

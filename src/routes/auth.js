@@ -7,6 +7,8 @@ const { isAdminEmail, blockedReason } = require("../services/account");
 const { startSession, endSession, currentUser, requireLogin, forgetSessions } = require("../middleware/auth");
 const { DEFAULT_TENANT, ALLOW_SIGNUP, SUPPORT_CONTACT } = require("../config");
 const { sha256 } = require("../lib/crypto");
+const mfa = require("../platform/mfa");
+const { audit } = require("../platform/audit");
 
 const validEmail = (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
 
@@ -36,6 +38,7 @@ router.post("/signup", handle(async (req, res) => {
   }
   const user = await User.create({ organizationId: orgId, name, email, passwordHash: await hashPassword(password), lastLoginAt: new Date() });
   await startSession(req, res, user);
+  await audit(orgId, "signup", { actor: { id: user._id, name }, summary: email, ip: req.ip });
   res.json({ ok: true });
 }));
 
@@ -64,7 +67,29 @@ router.post("/login", handle(async (req, res) => {
   user.lockedUntil = null;
   user.lastLoginAt = new Date();
   await user.save();
-  await startSession(req, res, user);
+  await startSession(req, res, user, { mfaPending: !!user.mfaOn });
+  await audit(user.organizationId, "login", { actor: { id: user._id, name: user.name }, ip: req.ip });
+  res.json({ ok: true, mfa: !!user.mfaOn });
+}));
+
+// The code after the password, and again before sensitive actions
+router.post("/mfa", handle(async (req, res) => {
+  const who = await currentUser(req);
+  if (!who) throw fail(401, "Please log in", "LOGIN_REQUIRED");
+  await mfa.proveSession(who.sessionId, who.user.id, req.body.code);
+  await audit(who.org, "mfa.verified", { actor: who.user, ip: req.ip });
+  res.json({ ok: true });
+}));
+router.post("/mfa/setup", requireLogin, handle(async (req, res) => res.json(await mfa.setup(req.user))));
+router.post("/mfa/confirm", requireLogin, handle(async (req, res) => {
+  const recovery = await mfa.confirm(req.user, req.body.code);
+  await audit(req.org, "mfa.enabled", { actor: req.user, ip: req.ip });
+  res.json({ ok: true, recovery });
+}));
+router.post("/mfa/off", requireLogin, handle(async (req, res) => {
+  if (req.user.isAdmin) throw fail(400, "Super Admins need two-step login");
+  await mfa.turnOff(req.user, req.body.code);
+  await audit(req.org, "mfa.disabled", { actor: req.user, ip: req.ip });
   res.json({ ok: true });
 }));
 
@@ -77,7 +102,8 @@ router.get("/me", handle(async (req, res) => {
   const who = await currentUser(req);
   if (!who) return res.status(401).json({ error: "Please log in", code: "LOGIN_REQUIRED" });
   const org = await Organization.findById(who.org).select("name").lean();
-  res.json({ user: who.user, business: org?.name || "My business", blocked: who.blocked, expiresAt: who.expiresAt, support: SUPPORT_CONTACT });
+  if (who.mfaPending) return res.status(401).json({ error: "Enter your code", code: "MFA_REQUIRED" });
+  res.json({ role: who.role, perms: who.perms, org: who.org, homeOrg: who.homeOrg, kind: who.orgKind, onboarded: who.onboarded, user: who.user, business: org?.name || "My business", blocked: who.blocked, expiresAt: who.expiresAt, support: SUPPORT_CONTACT });
 }));
 
 // "Set your password" link from an invite or a reset (the Super Admin makes the link)

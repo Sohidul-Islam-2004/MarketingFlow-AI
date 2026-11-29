@@ -62,11 +62,11 @@ export async function openPostEditor(item, { date = null, onDone = () => {} } = 
       }
       if (button === "schedule" && !f.when) { toast("Choose a date and time", true); return true; }
       // Photos go up only now, and only for Publish now / Schedule (drafts keep the text only)
-      let mediaIds = [];
+      let mediaIds = [], savedPost = null;
       if (files.length && button !== "draft") mediaIds = (await uploadFiles(files)).map((m) => m._id);
       try {
-        const data = { text: f.text, hashtags: f.hashtags, mediaIds, accountIds: f.account || [], offer: offerFromForm(f) };
-        const savedPost = saved ? await put(`/api/content/${p._id}`, data) : await post("/api/content", data);
+        const data = { text: f.text, hashtags: f.hashtags, ...(mediaIds.length || !saved ? { mediaIds } : {}), accountIds: f.account || [], offer: offerFromForm(f) };
+        savedPost = saved ? await put(`/api/content/${p._id}`, data) : await post("/api/content", data);
         if (button === "schedule") {
           await post(`/api/content/${savedPost._id}/schedule`, { scheduledAt: new Date(f.when).toISOString() });
           toast(mediaIds.length ? "Scheduled on Facebook ✅" : "Post scheduled");
@@ -76,6 +76,11 @@ export async function openPostEditor(item, { date = null, onDone = () => {} } = 
           toast(r.status === "Published" ? `Published! 🎉${offerOn}` : `Status: ${r.status}${r.lastError ? " · " + r.lastError : ""}`, r.status === "Failed");
         } else toast(files.length ? "Draft saved (text only: photos are added when you publish)" : "Draft saved");
       } catch (e) {
+        if (e.code === "NEEDS_APPROVAL" && savedPost) { // the post waits for a person; its photos are kept until then
+          await post(`/api/content/${savedPost._id}/submit`);
+          toast("Sent for approval. Publish or schedule it after that.");
+          return onDone();
+        }
         if (mediaIds.length) post("/api/media/discard", { ids: mediaIds }).catch(() => {}); // don't keep photos of a post that didn't go out
         throw e;
       }

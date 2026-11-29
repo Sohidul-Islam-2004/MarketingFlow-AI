@@ -27,6 +27,44 @@ const organizationSchema = new Schema(
     orderPrefix: { type: String, default: "ORD-" },
     zones: { type: [zoneSchema], default: [] }, // empty = built-in Dhaka zones
 
+    // Where the shop works (SRS 22.1: Bangladesh by default)
+    timezone: { type: String, default: "Asia/Dhaka" },
+    currency: { type: String, default: "BDT" },
+    country: { type: String, default: "BD" },
+    uiLanguage: { type: String, default: "en" }, // en | bn
+    kind: { type: String, default: "business" }, // business | agency
+    agencyOrgId: { type: String, default: null }, // a client workspace: the agency that owns it
+    onboarded: { type: Boolean, default: false },
+    disconnectedAt: { type: Date, default: null },
+
+    // Order, stock, payment and return policies (SRS 9.7 - 9.11)
+    commerce: {
+      reserveMinutes: { type: Number, default: 2880 }, // a pending order holds stock this long
+      deductAt: { type: String, default: "confirm" }, // confirm | paid | ship
+      highValueOver: { type: Number, default: 20000 }, // order needs approval above this (0 = never)
+      codVerify: { type: Boolean, default: false },
+      duplicateHours: { type: Number, default: 48 },
+      returnDays: { type: Number, default: 7 },
+      returnNeedsProof: { type: Boolean, default: false },
+      refundApproval: { type: Boolean, default: true },
+      refundMfaOver: { type: Number, default: 5000 },
+      riskHold: { type: [String], default: ["High", "Critical"] },
+    },
+    // Who has to approve what (SRS 1.3 no. 5)
+    approvals: {
+      content: { type: Boolean, default: false },
+      adActivation: { type: Boolean, default: true },
+      adChange: { type: Boolean, default: true },
+      adSpendOver: { type: Number, default: 0 },
+      regulatedClaims: { type: Boolean, default: true },
+    },
+    support: {
+      slaMinutes: { type: Number, default: 30 },
+      failedAnswers: { type: Number, default: 2 },
+      departments: { type: [String], default: ["Sales", "Support", "Delivery", "Accounts"] },
+      escalateMinutes: { type: Number, default: 60 },
+    },
+
     // AI sales agent (inbox)
     widgetKey: { type: String, default: null, index: true }, // the website chat's public id (in the code the shop pastes)
     widgetOn: { type: Boolean, default: true },
@@ -40,6 +78,7 @@ const organizationSchema = new Schema(
       deliveryTime: { type: String, default: "24-48 hours inside Dhaka, 3-5 days outside" },
       handoffMessage: { type: String, default: "ধন্যবাদ! আমাদের টিমের একজন শীঘ্রই আপনাকে উত্তর দেবেন 🙏" },
       followUp: { type: Boolean, default: true }, // remind a customer once who stopped in the middle of an order
+      viaN8n: { type: Boolean, default: false }, // the n8n AI Agent writes the answers (through our AI Gateway)
       introOn: { type: Boolean, default: true }, // the AI says once, at the start of a new chat, that it is an AI
       introText: { type: String, default: "" }, // empty = the built-in text ({shop} = shop name)
     },

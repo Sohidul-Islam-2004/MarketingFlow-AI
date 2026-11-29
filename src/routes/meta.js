@@ -11,6 +11,10 @@ const { encrypt, decrypt } = require("../lib/crypto");
 const { currentUser } = require("../middleware/auth");
 const { META, TOKEN_ENC_KEY, PUBLIC_BASE_URL } = require("../config");
 const metaApp = require("../services/metaApp");
+const social = require("../services/social");
+const { can } = require("../platform/permissions");
+const { runSystem, runTenant } = require("../lib/tenant");
+const { audit } = require("../platform/audit");
 
 // Permissions the app asks for. pages_messaging = reply in Messenger, pages_manage_engagement = reply to comments.
 const SCOPES = [
@@ -18,6 +22,8 @@ const SCOPES = [
   "business_management",
 ].join(",");
 const INSTAGRAM_SCOPES = ["instagram_basic", "instagram_manage_messages", "instagram_manage_comments", "instagram_content_publish"].join(",");
+// Asked for only when the shop presses that button (least privilege, SRS 8.1)
+const EXTRA_SCOPES = { ads: ["ads_read", "ads_management", "pages_manage_ads"], leads: ["leads_retrieval", "pages_manage_ads"], insights: ["read_insights", "instagram_manage_insights"] };
 const WEBHOOK_FIELDS = ["messages", "messaging_postbacks", "message_echoes", "messaging_referrals", "feed"];
 
 
@@ -32,7 +38,7 @@ function readState(state) {
   return Date.now() - Number(at) < 15 * 60e3 ? { org, mode } : null; // valid for 15 minutes
 }
 
-const publicView = (a) => ({ _id: a._id, platform: a.platform, pageId: a.pageId, accountId: a.accountId, accountName: a.accountName, pictureUrl: a.pictureUrl, status: a.status, statusNote: a.statusNote, webhooksOn: a.webhooksOn, lastWebhookAt: a.lastWebhookAt });
+const publicView = (a) => ({ health: a.health, capabilities: a.capabilities, connectedBy: a.connectedBy, category: a.category, lastError: a.lastError, _id: a._id, platform: a.platform, pageId: a.pageId, accountId: a.accountId, accountName: a.accountName, pictureUrl: a.pictureUrl, status: a.status, statusNote: a.statusNote, webhooksOn: a.webhooksOn, lastWebhookAt: a.lastWebhookAt });
 
 // Tells Meta to send this Page's messages and comments to our /webhooks/meta
 async function turnOnWebhooks(page, pageToken) {
@@ -46,14 +52,16 @@ async function turnOnWebhooks(page, pageToken) {
 }
 
 // Step 1: send the browser to Facebook (GET, because it's a page redirect)
-async function startConnect(req, res) {
+const startConnect = (req, res) => runSystem(() => startLogin(req, res));
+async function startLogin(req, res) {
   const who = await currentUser(req);
   if (!who) return res.redirect("/");
+  if (!can(who, "accounts.edit")) return res.redirect("/#accounts?error=" + encodeURIComponent("Your role can't connect accounts"));
   let app;
   try { app = await metaApp.appFor(who.org); }
   catch (e) { return res.redirect("/#accounts?error=" + encodeURIComponent(e.message)); }
   if (!app) return res.redirect("/#accounts?error=" + encodeURIComponent("Add your Meta app (App ID and App Secret) first"));
-  const mode = req.query.with === "instagram" ? "ig" : "fb";
+  const mode = req.query.with === "instagram" ? "ig" : EXTRA_SCOPES[req.query.with] ? req.query.with : "fb";
   const state = makeState(who.org, mode);
   const url = new URL(`https://www.facebook.com/${META.GRAPH_VERSION}/dialog/oauth`);
   url.searchParams.set("client_id", app.appId);
@@ -61,12 +69,13 @@ async function startConnect(req, res) {
   url.searchParams.set("state", state);
   url.searchParams.set("response_type", "code");
   if (app.configId) url.searchParams.set("config_id", app.configId); // Facebook Login for Business
-  else url.searchParams.set("scope", mode === "ig" ? `${SCOPES},${INSTAGRAM_SCOPES}` : SCOPES);
+  else url.searchParams.set("scope", mode === "ig" ? `${SCOPES},${INSTAGRAM_SCOPES}` : EXTRA_SCOPES[mode] ? `${SCOPES},${EXTRA_SCOPES[mode].join(",")}` : SCOPES);
   res.redirect(url.toString());
 }
 
 // Step 2: Facebook sends the browser back here with a code
-async function finishConnect(req, res) {
+const finishConnect = (req, res) => runSystem(() => finishLogin(req, res));
+async function finishLogin(req, res) {
   const back = (query) => res.redirect(`/#accounts?${query}`);
   try {
     const { code, state, error_description: denied } = req.query;
@@ -75,13 +84,15 @@ async function finishConnect(req, res) {
     const who = await currentUser(req);
     if (!login || !who || who.org !== login.org) return back("error=" + encodeURIComponent("Login expired. Please press Connect again."));
     const withInstagram = login.mode === "ig";
+    if (!can(who, "accounts.edit")) return back("error=" + encodeURIComponent("Your role can't connect accounts"));
 
     const app = await metaApp.appFor(login.org); // the same app the login started with
     if (!app) return back("error=" + encodeURIComponent("No Meta app is set up"));
     const short = await graph("/oauth/access_token", { params: { client_id: app.appId, client_secret: app.appSecret, redirect_uri: META.REDIRECT_URI, code } });
     const long = await graph("/oauth/access_token", { params: { grant_type: "fb_exchange_token", client_id: app.appId, client_secret: app.appSecret, fb_exchange_token: short.access_token } });
+    const granted = await runTenant(login.org, () => social.saveConnection(login.org, { token: long.access_token, expiresIn: long.expires_in, user: who.user }));
     // Page tokens made from a long-lived user token don't expire
-    const fields = "id,name,access_token,picture{url}" + (withInstagram ? ",instagram_business_account{id,username,profile_picture_url}" : "");
+    const fields = "id,name,category,access_token,picture{url}" + (withInstagram ? ",instagram_business_account{id,username,profile_picture_url}" : "");
     const pages = await graphAll("/me/accounts", { token: long.access_token, params: { fields, limit: 100 } });
 
     if (!pages.length) return back("error=" + encodeURIComponent("No Facebook Page was selected. Press Connect Facebook again and tick your Page in the Facebook window."));
@@ -93,10 +104,11 @@ async function finishConnect(req, res) {
       if (await SocialAccount.exists({ platform: "Facebook", accountId: p.id, organizationId: { $ne: login.org } })) { taken.push(p.name); continue; }
       const page = await SocialAccount.findOneAndUpdate(
         { organizationId: login.org, platform: "Facebook", accountId: p.id },
-        { $set: { accountName: p.name, accessToken: encrypt(p.access_token), pictureUrl: p.picture?.data?.url || null, status: "active", statusNote: null } },
+        { $set: { category: p.category || "", connectedBy: who.user.name, scopes: granted.scopes, capabilities: await social.capabilitiesFor(login.org, "Facebook", granted.scopes), health: "Connected", accountName: p.name, accessToken: encrypt(p.access_token), pictureUrl: p.picture?.data?.url || null, status: "active", statusNote: null } },
         { upsert: true, new: true }
       ).select("+accessToken");
       await turnOnWebhooks(page, p.access_token);
+      if (granted.scopes.includes("leads_retrieval")) await social.subscribeLeads(login.org, page).catch((e) => console.warn("leads webhook:", e.message));
       await page.save();
       nPages++;
 
@@ -106,7 +118,7 @@ async function finishConnect(req, res) {
       if (await SocialAccount.exists({ platform: "Instagram", accountId: ig.id, organizationId: { $ne: login.org } })) { taken.push(`@${ig.username}`); continue; }
       await SocialAccount.findOneAndUpdate(
         { organizationId: login.org, platform: "Instagram", accountId: ig.id },
-        { $set: { accountName: `@${ig.username}`, pageId: p.id, accessToken: encrypt(p.access_token), pictureUrl: ig.profile_picture_url || null, status: "active", statusNote: null, webhooksOn: page.webhooksOn } },
+        { $set: { category: "Professional account", connectedBy: who.user.name, scopes: granted.scopes, capabilities: await social.capabilitiesFor(login.org, "Instagram", granted.scopes), health: "Connected", accountName: `@${ig.username}`, pageId: p.id, accessToken: encrypt(p.access_token), pictureUrl: ig.profile_picture_url || null, status: "active", statusNote: null, webhooksOn: page.webhooksOn } },
         { upsert: true, new: true }
       );
       nInstagram++;
@@ -168,7 +180,8 @@ async function checkPage(a) {
 
 // Checks every connected Page and Instagram account of every shop, 5 at a time. Returns { checked, broken }.
 // Pages first, so an Instagram account sees whether its Page still receives messages.
-async function checkAllPages() {
+const checkAllPages = () => runSystem(checkEvery);
+async function checkEvery() {
   const all = await SocialAccount.find({ platform: { $in: ["Facebook", "Instagram"] } }).select("+accessToken");
   const run = async (list) => { let next = 0; await Promise.all(Array.from({ length: 5 }, async () => { while (next < list.length) await checkPage(list[next++]); })); };
   await run(all.filter((a) => a.platform === "Facebook"));
@@ -189,7 +202,11 @@ async function disconnectPage(account) {
     await graph(`/${account.accountId}/subscribed_apps`, { token: decrypt(account.accessToken), method: "DELETE" }).catch(() => {});
     await SocialAccount.deleteMany({ organizationId: account.organizationId, platform: "Instagram", pageId: account.accountId });
   }
-  await account.deleteOne();
+  await SocialAccount.deleteOne({ _id: account._id, organizationId: account.organizationId });
+  await audit(account.organizationId, "account.disconnected", { entity: "SocialAccount", entityId: account._id, summary: `${account.platform} ${account.accountName}` });
+  // nothing is published or read for this account any more (AC 12)
+  const { ContentItem } = require("../models");
+  await ContentItem.updateMany({ organizationId: account.organizationId, status: "Scheduled", "targets.accountId": account._id }, { $set: { status: "Draft", lastError: `${account.accountName} was disconnected` } });
 }
 
 router.delete("/:id", handle(async (req, res) => {

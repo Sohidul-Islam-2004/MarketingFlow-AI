@@ -6,6 +6,7 @@ const { handle, fail } = require("../lib/errors");
 const { escapeRegex } = require("../lib/utils");
 const messenger = require("../services/messenger");
 const agent = require("../services/agent");
+const support = require("../services/support");
 const photos = require("../services/photos");
 
 // Facebook gives names only after App Review, so a nameless customer gets the end of their id: "Customer 4821"
@@ -14,6 +15,7 @@ const shopAiOn = async (org) => (await Organization.findById(org).select("ai").l
 
 const listRow = (c) => ({
   _id: c._id, customerName: displayName(c), avatar: c.avatar, channel: c.channel, lastMessage: c.lastMessage, status: c.status,
+  priority: c.priority, department: c.department, assignedTo: c.assignedTo, slaDueAt: c.slaDueAt, language: c.language,
   unread: c.unread, aiPaused: c.aiPaused, updatedAt: c.updatedAt, draftStatus: c.draft?.status || null, lastOrderNo: c.lastOrderNo,
 });
 
@@ -29,6 +31,9 @@ router.get("/", handle(async (req, res) => {
   if (tab === "open") q.status = { $ne: "closed" };
   if (tab === "needs_human") q.status = "needs_human";
   if (tab === "closed") q.status = "closed";
+  if (tab === "mine") q.assignedTo = req.user.id;
+  for (const k of ["channel", "department", "priority"]) if (req.query[k]) q[k] = String(req.query[k]);
+  if (req.branchIds?.length) q.branchId = { $in: [...req.branchIds, null] };
   if (req.query.q) { const re = new RegExp(escapeRegex(req.query.q), "i"); q.$or = [{ customerName: re }, { lastMessage: re }, { "draft.phone": re }]; }
   const [rows, needsHuman, aiOn] = await Promise.all([
     Conversation.find(q).select("-messages").sort({ updatedAt: -1 }).limit(200).lean(),
@@ -62,6 +67,8 @@ router.post("/:id/reply", handle(async (req, res) => {
     const fresh = await Conversation.findById(c._id);
     await messenger.sendText(req.org, fresh, text);
     messenger.addMessage(fresh, "agent", text);
+    await support.replied(req.org, fresh, req.user.id);
+    fresh.suggestion = null;
     fresh.aiPaused = true;
     if (fresh.status !== "open") fresh.status = "open";
     await fresh.save();
@@ -98,9 +105,13 @@ router.post("/:id/ai", handle(async (req, res) => {
   c.aiPaused = !req.body.on;
   messenger.addMessage(c, "system", req.body.on ? `AI turned on by ${req.user.name}` : `${req.user.name} took over (AI off)`);
   if (req.body.on && c.status === "needs_human") { c.status = "open"; c.handoffReason = null; }
+  if (req.body.on) await support.released(req.org, c); else { c.assignedTo ||= req.user.id; await support.replied(req.org, c, req.user.id); }
   await c.save();
   res.json({ ok: true });
 }));
+
+router.post("/:id/assign", handle(async (req, res) => res.json(await support.assign(req.org, req.params.id, req.body, req.user.name))));
+router.post("/:id/summary", handle(async (req, res) => { const c = await findConversation(req); c.summary = await support.summarise(req.org, c); await c.save(); res.json({ summary: c.summary }); }));
 
 router.post("/:id/status", handle(async (req, res) => {
   if (!["open", "closed"].includes(req.body.status)) throw fail(400, "Status must be open or closed");

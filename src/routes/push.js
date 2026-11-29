@@ -3,6 +3,7 @@ const router = require("express").Router();
 const { PushSubscription } = require("../models");
 const { handle, fail } = require("../lib/errors");
 const push = require("../services/push");
+const { runSystem } = require("../lib/tenant");
 
 router.get("/", handle(async (req, res) => {
   if (!push.pushReady()) return res.json({ ready: false });
@@ -13,11 +14,11 @@ router.get("/", handle(async (req, res) => {
 router.post("/subscribe", handle(async (req, res) => {
   const s = req.body.subscription || {};
   if (!/^https:\/\//.test(s.endpoint || "") || !s.keys?.p256dh || !s.keys?.auth) throw fail(400, "This browser sent a broken alert subscription");
-  await PushSubscription.findOneAndUpdate(
+  await runSystem(() => PushSubscription.findOneAndUpdate( // a device belongs to the workspace it was turned on in last
     { endpoint: s.endpoint },
-    { organizationId: req.org, userId: req.user._id, endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth }, device: String(req.body.device || "").slice(0, 60) },
+    { organizationId: req.org, userId: req.user.id, endpoint: s.endpoint, keys: { p256dh: s.keys.p256dh, auth: s.keys.auth }, device: String(req.body.device || "").slice(0, 60) },
     { upsert: true, new: true }
-  );
+  ));
   res.json({ ok: true });
 }));
 

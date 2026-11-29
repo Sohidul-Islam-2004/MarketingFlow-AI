@@ -13,6 +13,10 @@ const commentSchema = new Schema(
     message: { type: String, default: "" },
 
     // price | stock | size | delivery | order | complaint | praise | spam | other
+    confidence: { type: Number, default: null },
+    classifiedBy: { type: String, default: "rules" }, // rules | model
+    suggestion: { type: String, default: "" },
+    actions: { type: Array, default: [] }, // hide / delete: [{ action, by, at, ref }]
     category: { type: String, default: "other" },
     // new | waiting (delay) | approval | replied | needs_human | spam | ignored | failed
     status: { type: String, default: "new" },

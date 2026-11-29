@@ -1,32 +1,74 @@
-// Background jobs that run while the server is on. Turn off with JOBS=off in .env.
-const { Conversation } = require("./models");
-const { publishDuePosts } = require("./services/publisher");
-const { sendWaitingReplies } = require("./services/comments");
-const { checkAllPages } = require("./routes/meta");
-const { sendReminders } = require("./services/followUp");
-const { sweepChatPhotos } = require("./services/photos");
-const { syncAll: syncWebsites } = require("./services/storeSync");
+// Timers and queue handlers (SRS 4.2, WF-04). With Redis the timers are BullMQ schedules, so several workers share them;
+// without Redis they run in this process. Turn off with JOBS=off in .env.
+const { Conversation, AiUsageRecord } = require("./models");
+const queue = require("./platform/queue");
+const { runSystem } = require("./lib/tenant");
+const { tick } = require("./routes/internal");
+const { CADENCES } = require("./data/workflows");
+const { N8N } = require("./config");
 
-const running = new Set();
-// Runs a job unless the previous run of the same job is still busy
-async function run(name, job) {
-  if (running.has(name)) return;
-  running.add(name);
-  try { await job(); } catch (e) { console.error(`job ${name}:`, e.message); } finally { running.delete(name); }
-}
+require("./services/webhookEvents");
+require("./platform/events");
+require("./platform/notifications");
+require("./services/governance");
+require("./services/contentFlow");
+require("./services/ads");
+require("./ai/benchmark");
 
 // Chats with no activity for 3 days are closed (a new message opens them again)
 const closeOldChats = () => Conversation.updateMany({ status: "open", updatedAt: { $lt: new Date(Date.now() - 72 * 3600e3) } }, { status: "closed" }, { timestamps: false });
 
-function startJobs() {
-  setInterval(() => run("publish", publishDuePosts), 30 * 1000);
-  setInterval(() => run("comment replies", sendWaitingReplies), 10 * 1000);
-  setInterval(() => run("close old chats", closeOldChats), 60 * 60 * 1000);
-  setInterval(() => run("order reminders", sendReminders), 10 * 60 * 1000); // customers who stopped mid-order
-  setInterval(() => run("check Page tokens", checkAllPages), 6 * 60 * 60 * 1000); // finds expired tokens for the Admin page
-  setInterval(() => run("old chat photos", sweepChatPhotos), 6 * 60 * 60 * 1000); // photos sent from the Inbox, after 7 days
-  setInterval(() => run("website sync", syncWebsites), 2 * 60 * 60 * 1000); // WooCommerce / Shopify products + orders that didn't go
-  console.log("⏱️  Jobs on: publish posts every 30s, comment replies every 10s");
+// Paid AI expense, or a shop far over its fair use: tell the platform (AI-COST-04)
+async function aiCostAlerts() {
+  const month = new Date().toISOString().slice(0, 7);
+  const [paid] = await AiUsageRecord.aggregate([{ $match: { month } }, { $group: { _id: null, cost: { $sum: "$actualCost" } } }]);
+  if (paid?.cost > 0) console.warn(`💸 Paid AI expense this month: ${paid.cost.toFixed(2)}`);
 }
 
-module.exports = { startJobs };
+// name: [queue, every (ms), function]
+const TIMERS = {
+  "publish due posts": ["publish", 30e3, () => require("./services/publisher").publishDuePosts()],
+  "comment replies": ["commerce", 10e3, () => require("./services/comments").sendWaitingReplies()],
+  "expire reservations": ["commerce", 60e3, () => require("./services/stock").expireReservations()],
+  "sla": ["commerce", 120e3, () => require("./services/support").checkSla()],
+  "order reminders": ["commerce", 10 * 60e3, () => require("./services/followUp").sendReminders()],
+  "complete orders": ["commerce", 6 * 3600e3, () => require("./services/orders").completeOld()],
+  "close old chats": ["commerce", 3600e3, closeOldChats],
+  "track parcels": ["sync", 30 * 60e3, () => require("./services/couriers").pollAll()],
+  "check tokens": ["sync", 6 * 3600e3, () => require("./routes/meta").checkAllPages()],
+  "ads insights": ["sync", 60 * 60e3, () => require("./services/ads").syncAll()],
+  "organic insights": ["sync", 6 * 3600e3, () => require("./services/social").syncAllOrganic()],
+  "website sync": ["sync", 2 * 3600e3, () => require("./services/storeSync").syncAll()],
+  "chat photos": ["sync", 6 * 3600e3, () => require("./services/photos").sweepChatPhotos()],
+  "knowledge": ["sync", 3600e3, () => require("./services/knowledge").syncDue()],
+  "experiments": ["reports", 6 * 3600e3, () => require("./services/experiments").checkDue()],
+  "reports": ["reports", 3600e3, () => require("./services/reports").sendDue()],
+  "digest": ["notify", 86400e3, () => require("./platform/notifications").digests()],
+  "credits": ["commerce", 300e3, () => require("./ai/credits").sweep()],
+  "retention": ["reports", 86400e3, () => require("./services/governance").retention()],
+  "ai cost": ["reports", 3600e3, aiCostAlerts],
+};
+
+// When n8n's own timers are not there (n8n stopped, or not set up), ours start the scheduled workflows.
+// Both are safe together: a workflow starts once per shop and period.
+async function cadence(name) {
+  if (N8N.HEALTH_URL && (await fetch(N8N.HEALTH_URL, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false)) && name !== "daily") return; // n8n does it
+  await tick(name);
+}
+
+async function startJobs() {
+  for (const [name, [q, every, fn]] of Object.entries(TIMERS)) {
+    const key = name.replace(/ /g, "-");
+    queue.handle(q, key, () => queue.withLock(`job:${key}`, Math.max(60e3, Math.min(every, 20 * 60e3)), () => runSystem(fn)));
+    await queue.schedule(q, key, { every });
+  }
+  for (const [name, every] of Object.entries(CADENCES)) {
+    queue.handle("automation", `tick-${name}`, () => cadence(name));
+    await queue.schedule("automation", `tick-${name}`, { every });
+  }
+  queue.handle("ai", "knowledge", ({ org, id }) => require("./services/knowledge").sync(org, id));
+  queue.startWorkers();
+  console.log(`⏱️  Jobs on: ${Object.keys(TIMERS).length} timers, ${queue.QUEUES.length} queues${queue.redis ? " (Redis)" : " (in this process)"}`);
+}
+
+module.exports = { startJobs, TIMERS };

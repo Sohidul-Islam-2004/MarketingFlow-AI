@@ -1,6 +1,6 @@
 // Inventory: products, variants and stock.
 const router = require("express").Router();
-const { Product, StockMovement, Order } = require("../models");
+const { Product, StockMovement, StockLevel, ProductAttributeValue, Order } = require("../models");
 const { handle, fail } = require("../lib/errors");
 const { escapeRegex } = require("../lib/utils");
 const { newId } = require("../models/_base");
@@ -8,6 +8,9 @@ const stock = require("../services/stock");
 const { activeOffer, cleanOffer } = require("../lib/offer");
 const photos = require("../services/photos");
 const { askAI, aiReady } = require("../lib/ai");
+const taxonomy = require("../services/taxonomy");
+const gateway = require("../ai/gateway");
+const { emit } = require("../platform/events");
 
 const REASONS = ["restock", "damage", "correction", "return"];
 
@@ -57,9 +60,24 @@ router.get("/", handle(async (req, res) => {
   res.json(req.query.low === "1" ? rows.filter((p) => p.lowStock) : rows);
 }));
 
+// Dynamic fields (SRS 6): the values are checked against the template, variant axes make the variants
+async function dynamic(req, existing = null) {
+  if (req.body.attributes === undefined) return {};
+  const form = await taxonomy.formFields(req.org, req.body.businessTypeKey || existing?.businessTypeKey || "");
+  const attributes = taxonomy.cleanAttributes(form.fields, req.body.attributes);
+  const built = taxonomy.buildVariants(form.fields, attributes, existing?.variants || [], { sku: req.body.sku, stock: Math.max(0, parseInt(req.body.stockPerVariant, 10) || 0) });
+  const regulated = req.body.regulated !== undefined ? (req.body.regulated && Object.values(req.body.regulated).some(Boolean) ? req.body.regulated : null) : taxonomy.regulatedFrom(form.fields, attributes);
+  return { fields: form.fields, set: { businessTypeKey: form.businessTypeKey, attributes, regulated }, variants: built };
+}
+const extras = (b) => ({ ...(b.taxCategory !== undefined ? { taxCategory: String(b.taxCategory) } : {}), ...(b.weightKg !== undefined ? { weightKg: Math.max(0, Number(b.weightKg) || 0.5) } : {}), ...(["active", "draft"].includes(b.status) ? { status: b.status } : {}) });
+const changed = (org, id) => gateway.invalidate(org, `product:${id}`, "products"); // answers and texts that used the old price are forgotten
+
 router.post("/", handle(async (req, res) => {
-  const variants = cleanVariants(req.body.variants?.length ? req.body.variants : [{ name: "Default", stock: req.body.stock }]);
-  const product = await Product.create({ ...cleanProduct(req.body), organizationId: req.org, variants });
+  const dyn = await dynamic(req);
+  const variants = dyn.variants || cleanVariants(req.body.variants?.length ? req.body.variants : [{ name: "Default", stock: req.body.stock }]);
+  const product = await Product.create({ ...cleanProduct(req.body), ...extras(req.body), ...(dyn.set || {}), organizationId: req.org, variants });
+  if (dyn.fields) await taxonomy.saveAttributes(req.org, product._id, dyn.fields, dyn.set.attributes);
+  await emit(req.org, "product.created", { productId: product._id, name: product.name });
   for (const v of variants) {
     if (v.onHand) await StockMovement.create({ organizationId: req.org, productId: product._id, variantId: v._id, label: stock.labelOf(product, v), onHandChange: v.onHand, reason: "initial" });
   }
@@ -69,8 +87,10 @@ router.post("/", handle(async (req, res) => {
 router.put("/:id", handle(async (req, res) => {
   const product = await Product.findOne({ _id: req.params.id, organizationId: req.org });
   if (!product) throw fail(404, "Product not found");
-  Object.assign(product, cleanProduct(req.body));
-  if (Array.isArray(req.body.variants)) {
+  Object.assign(product, cleanProduct(req.body), extras(req.body));
+  const dyn = await dynamic(req, product.toObject());
+  if (dyn.set) { Object.assign(product, dyn.set); product.markModified("attributes"); product.markModified("regulated"); await taxonomy.saveAttributes(req.org, product._id, dyn.fields, dyn.set.attributes); if (dyn.variants) { const gone = product.toObject().variants.filter((v) => !dyn.variants.some((n) => n._id === v._id) && (v.onHand > 0 || v.reserved > 0)); product.variants = [...dyn.variants, ...gone]; } }
+  if (Array.isArray(req.body.variants) && !dyn.variants) {
     const existing = product.toObject().variants;
     const next = cleanVariants(req.body.variants, existing);
     const removed = existing.filter((v) => !next.some((n) => n._id === v._id));
@@ -83,6 +103,7 @@ router.put("/:id", handle(async (req, res) => {
     }
   }
   await product.save();
+  await changed(req.org, product._id);
   res.json(withTotals(product.toObject()));
 }));
 
@@ -95,7 +116,7 @@ router.post("/sort-text", handle(async (req, res) => {
   if (text.length < 5) throw fail(400, "Paste or write the product text first");
   if (!aiReady()) throw fail(400, "The AI is not set up");
   const out = await askAI({
-    temperature: 0, maxTokens: 1200,
+    task: "content.sort", temperature: 0, maxTokens: 1200,
     system: `You sort the text of ONE product from a Bangladeshi online shop (often copied from a Facebook post) into a form.
 - "options": things the customer chooses between, each with its own price (e.g. "শুধু বোরকা" 950, "বোরকা + হিজাব" 1250) or sizes/colours listed as choices. price = number in taka or null when it has no own price. Max 20.
 - "details": facts customers ask about, as short label + value (কাপড়, ঘের, লম্বা, বডি, হাতা, সাইজ, ওয়ারেন্টি…). Split lines that hold several facts. Keep the shop's own words and language; drop emoji.
@@ -121,6 +142,7 @@ router.post("/offer", handle(async (req, res) => {
   const q = { organizationId: req.org, archived: { $ne: true } };
   if (Array.isArray(req.body.ids) && req.body.ids.length) q._id = { $in: req.body.ids.map(String) };
   const r = await Product.updateMany(q, { $set: { offer } });
+  await gateway.invalidate(req.org, ...(await Product.find(q).select("_id").lean()).map((p) => `product:${p._id}`));
   res.json({ ok: true, changed: r.modifiedCount ?? r.nModified ?? 0 });
 }));
 
@@ -147,16 +169,18 @@ router.delete("/:id/photo", handle(async (req, res) => {
 router.delete("/:id", handle(async (req, res) => {
   if (await Order.exists({ organizationId: req.org, "items.productId": req.params.id })) throw fail(400, "This product is on orders. Archive it instead.");
   const product = await Product.findOne({ _id: req.params.id, organizationId: req.org });
-  if (product) await photos.removeProductPhoto(req.org, product);
+  if (!product) throw fail(404, "Product not found");
+  await photos.removeProductPhoto(req.org, product);
   await Product.deleteOne({ _id: req.params.id, organizationId: req.org });
-  await StockMovement.deleteMany({ organizationId: req.org, productId: req.params.id });
+  await StockLevel.deleteMany({ organizationId: req.org, productId: req.params.id }); // the ledger stays (append only)
+  await ProductAttributeValue.deleteMany({ organizationId: req.org, productId: req.params.id });
   res.json({ ok: true });
 }));
 
 // { variantId, change: +10 / -2, reason, note }
 router.post("/:id/adjust", handle(async (req, res) => {
   if (!REASONS.includes(req.body.reason)) throw fail(400, "Choose a reason");
-  const p = await stock.adjust(req.org, req.params.id, req.body.variantId, parseInt(req.body.change, 10), req.body.reason, String(req.body.note || "").slice(0, 200));
+  const p = await stock.adjust(req.org, req.params.id, req.body.variantId, parseInt(req.body.change, 10), req.body.reason, String(req.body.note || "").slice(0, 200), { warehouseId: req.body.warehouseId || null, by: req.user.name });
   res.json(withTotals(p));
 }));
 

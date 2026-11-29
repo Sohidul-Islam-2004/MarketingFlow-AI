@@ -10,6 +10,7 @@ const { fail } = require("../lib/errors");
 const REPLY_WINDOW = 24 * 3600e3; // Meta only allows replies within 24h of the customer's last message
 
 const isSimulator = (conv) => String(conv.psid).startsWith("sim_");
+const isWhatsApp = (conv) => String(conv.psid).startsWith("wa_"); // wa_8801712345678
 const isWebsite = (conv) => String(conv.psid).startsWith("web_");
 const offFacebook = (conv) => isSimulator(conv) || isWebsite(conv); // nothing to send to Meta
 const canReply = (conv) => offFacebook(conv) || (!!conv.lastCustomerAt && Date.now() - new Date(conv.lastCustomerAt) < REPLY_WINDOW);
@@ -32,6 +33,7 @@ async function pageOf(org, pageId) {
 async function sendText(org, conv, text, quickReplies = []) {
   if (offFacebook(conv)) return {};
   if (!canReply(conv)) throw fail(400, "The 24-hour reply window is closed. Meta only lets you answer after the customer messages again.");
+  if (isWhatsApp(conv)) return require("../platform/notifications").whatsapp(org, { to: conv.psid.slice(3), body: [text, ...quickReplies.map((q) => `▫️ ${q}`)].join("\n") });
   const page = await pageOf(org, conv.pageId);
   const message = { text: String(text).slice(0, conv.channel === "Instagram" ? 1000 : 2000) };
   if (quickReplies.length) message.quick_replies = quickReplies.map((t) => ({ content_type: "text", title: t.slice(0, 20), payload: t }));
@@ -50,7 +52,7 @@ async function sendImage(org, conv, url) {
 
 // Shows "seen" + the typing dots to the customer while the AI thinks. Never throws.
 function showTyping(org, conv) {
-  if (offFacebook(conv)) return;
+  if (offFacebook(conv) || isWhatsApp(conv)) return;
   pageOf(org, conv.pageId)
     .then(async (page) => {
       const send = (sender_action) => graph(`/${page.accountId}/messages`, { token: decrypt(page.accessToken), method: "POST", body: { recipient: { id: conv.psid }, sender_action } });
@@ -94,4 +96,4 @@ function oneAtATime(key, task) {
   return run;
 }
 
-module.exports = { isSimulator, isWebsite, offFacebook, canReply, addMessage, pageOf, sendText, sendImage, reply, replyPhoto, showTyping, oneAtATime };
+module.exports = { isWhatsApp, isSimulator, isWebsite, offFacebook, canReply, addMessage, pageOf, sendText, sendImage, reply, replyPhoto, showTyping, oneAtATime };

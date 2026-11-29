@@ -38,6 +38,22 @@ const contentItemSchema = new Schema(
     text: { type: String, default: "" }, // caption
     hashtags: { type: [String], default: [] },
     mediaIds: { type: [String], default: [] }, // files waiting to be sent (deleted once sent: see services/tempMedia.js)
+    assetIds: { type: [String], default: [] }, // approved files from the creative library
+    brandId: { type: String, default: null },
+    campaignId: { type: String, default: null },
+    pillarId: { type: String, default: null },
+    briefId: { type: String, default: null },
+    format: { type: String, default: "image" }, // text | image | carousel | reel | story
+    firstComment: { type: String, default: "" },
+    link: { type: String, default: "" },
+    checks: { type: Array, default: [] }, // what the brand / policy / link checks found
+    approvalId: { type: String, default: null },
+    approvedStamp: { type: String, default: "" },
+    approvedBy: { type: String, default: null },
+    approvedAt: { type: Date, default: null },
+    versions: { type: Array, default: [] }, // [{ at, by, text, hashtags }]
+    ownerId: { type: String, default: null },
+    manualReason: { type: String, default: "" }, // why it has to be published by hand
     mediaCount: { type: Number, default: 0 }, // how many photos/videos the post had, after the files are gone
     targets: { type: [targetSchema], default: [] },
     status: { type: String, default: "Draft" },

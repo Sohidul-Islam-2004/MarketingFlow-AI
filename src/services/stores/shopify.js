@@ -136,7 +136,7 @@ async function createOrder(link, order, lines) {
       input: { lineItems: lines.map((l) => ({ variantId: l.variantId, quantity: l.qty })), shippingAddress: address, note: `${note} · Delivery ৳${order.deliveryFee || 0}`, tags: ["MarketingFlow", "Messenger"] },
     }).catch(() => { throw e; });
     const r = data.draftOrderCreate;
-    if (r.userErrors?.length) throw new Error(`${e.message}; draft: ${r.userErrors.map((x) => x.message).join("; ")}`);
+    if (r.userErrors?.length) throw new Error(`${e.message}; draft: ${r.userErrors.map((x) => x.message).join("; ")}`, { cause: e });
     return `${r.draftOrder.name || r.draftOrder.id} (draft)`;
   }
 }

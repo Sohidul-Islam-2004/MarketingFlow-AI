@@ -5,7 +5,7 @@ const { allSecrets } = require("../services/metaApp");
 const express = require("express");
 const crypto = require("crypto");
 const { ProcessedEvent } = require("../models");
-const { LEGAL: L, META, PUBLIC_BASE_URL } = require("../config");
+const { LEGAL: L, PUBLIC_BASE_URL } = require("../config");
 
 const UPDATED = "11 November 2026";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -97,6 +97,7 @@ router.post("/api/meta/data-deletion", express.urlencoded({ extended: false }), 
   if (!data) return res.status(400).json({ error: "Invalid signed_request" });
   const code = crypto.randomBytes(8).toString("hex");
   await ProcessedEvent.create({ _id: `deletion:${code}` }).catch(() => {});
+  await require("../services/governance").metaDeletion(data.user_id, code);
   console.log(`🗑️  Meta data deletion request for app user ${data.user_id}, code ${code}. Delete their data within 30 days.`);
   res.json({ url: `${PUBLIC_BASE_URL}/data-deletion?code=${code}`, confirmation_code: code });
 });
@@ -105,6 +106,7 @@ router.post("/api/meta/data-deletion", express.urlencoded({ extended: false }), 
 router.post("/api/meta/deauthorize", express.urlencoded({ extended: false }), async (req, res) => {
   const data = await readSignedRequest(req.body?.signed_request);
   if (!data) return res.sendStatus(400);
+  await require("../services/governance").metaDeauthorise(data.user_id);
   console.log("Meta: a user removed the app:", data.user_id);
   res.sendStatus(200);
 });

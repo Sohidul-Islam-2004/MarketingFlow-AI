@@ -1,0 +1,209 @@
+// Delivery (SRS 9.10). Every courier has the same functions: quote, create, label, track, cancel, returnPickup.
+// Which courier is used is decided by rules: zone, weight, COD, cost, days (FR-COM-DEL-01).
+const crypto = require("crypto");
+const { Courier, Shipment, TrackingEvent, Order, Organization } = require("../models");
+const { fail } = require("../lib/errors");
+const M = require("../lib/money");
+const { encrypt, decrypt } = require("../lib/crypto");
+const { notify } = require("../lib/notify");
+const { emit } = require("../platform/events");
+const { runSystem, runTenant } = require("../lib/tenant");
+const { SANDBOX } = require("../config");
+
+const STATES = ["created", "picked", "in_transit", "out_for_delivery", "delivered", "partial", "failed", "cancelled", "returning", "returned"];
+const api = async (url, { method = "POST", headers = {}, body } = {}) => {
+  const res = await fetch(url, { method, headers: { "Content-Type": "application/json", Accept: "application/json", ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) }).catch(() => { throw fail(502, "The courier can't be reached"); });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) throw fail(502, json.message || `Courier error ${res.status}`);
+  return json;
+};
+const cost = (c, kg) => M.add(c.baseCost || 0, M.mul(c.perKg || 0, Math.max(0, Math.ceil(kg) - 1)));
+
+const ADAPTERS = {
+  // Own rider, or a courier that is booked by hand
+  manual: {
+    name: "Own rider / by hand",
+    quote: async (c, s) => cost(c, s.weightKg),
+    create: async (c, s, o) => ({ trackingNo: `MAN-${o.orderNo}-${crypto.randomBytes(2).toString("hex").toUpperCase()}`, providerId: "" }),
+    track: async () => null, cancel: async () => true, returnPickup: async (c, s) => ({ trackingNo: `RET-${s.trackingNo || s._id}` }),
+  },
+  // Moves one step further every time it is asked: for trying the whole flow
+  sandbox: {
+    name: "Sandbox courier (test)",
+    quote: async (c, s) => cost(c, s.weightKg) || 60,
+    create: async () => ({ trackingNo: `SBX${Date.now().toString().slice(-9)}`, providerId: crypto.randomBytes(4).toString("hex") }),
+    track: async (c, s) => { const path = ["created", "picked", "in_transit", "out_for_delivery", "delivered"]; const i = path.indexOf(s.status); return i >= 0 && i < path.length - 1 ? { status: path[i + 1], note: "sandbox" } : null; },
+    cancel: async () => true, returnPickup: async () => ({ trackingNo: `SBXR${Date.now().toString().slice(-8)}` }),
+  },
+  steadfast: {
+    name: "Steadfast", fields: ["api_key", "secret_key"], host: "https://portal.packzy.com/api/v1",
+    headers: (c) => { const k = JSON.parse(decrypt(c.credentials)); return { "Api-Key": k.api_key, "Secret-Key": k.secret_key }; },
+    quote: async (c, s) => cost(c, s.weightKg),
+    async create(c, s, o) {
+      const r = await api(`${this.host}/create_order`, { headers: this.headers(c), body: { invoice: `${o.orderNo}-${s._id.slice(-4)}`, recipient_name: o.customerName, recipient_phone: o.phone, recipient_address: `${o.address}${o.district ? ", " + o.district : ""}`.slice(0, 250), cod_amount: s.cod, note: o.notes?.slice(0, 200) || "" } });
+      if (!r.consignment) throw fail(502, r.message || "Steadfast did not accept the parcel");
+      return { trackingNo: r.consignment.tracking_code, providerId: String(r.consignment.consignment_id) };
+    },
+    async track(c, s) {
+      const r = await api(`${this.host}/status_by_cid/${s.providerId}`, { method: "GET", headers: this.headers(c) });
+      const map = { in_review: "created", pending: "in_transit", hold: "failed", delivered: "delivered", delivered_approval_pending: "delivered", partial_delivered: "partial", partial_delivered_approval_pending: "partial", cancelled: "returning", cancelled_approval_pending: "returning" };
+      return map[r.delivery_status] ? { status: map[r.delivery_status], note: r.delivery_status } : null;
+    },
+    cancel: async () => { throw fail(400, "Steadfast parcels are cancelled in the Steadfast portal"); },
+    returnPickup: async () => { throw fail(400, "Ask Steadfast for the return pickup in their portal"); },
+  },
+  pathao: {
+    name: "Pathao", fields: ["client_id", "client_secret", "username", "password", "store_id"], host: "https://api-hermes.pathao.com/aladdin/api/v1",
+    async headers(c) {
+      const k = JSON.parse(decrypt(c.credentials));
+      const r = await api(`${this.host}/issue-token`, { body: { client_id: k.client_id, client_secret: k.client_secret, username: k.username, password: k.password, grant_type: "password" } });
+      return { Authorization: `Bearer ${r.access_token}` };
+    },
+    quote: async (c, s) => cost(c, s.weightKg),
+    async create(c, s, o) {
+      const k = JSON.parse(decrypt(c.credentials));
+      const r = await api(`${this.host}/orders`, { headers: await this.headers(c), body: { store_id: Number(k.store_id), merchant_order_id: o.orderNo, recipient_name: o.customerName, recipient_phone: o.phone, recipient_address: `${o.address}, ${o.district || ""}`.slice(0, 220), delivery_type: 48, item_type: 2, item_quantity: o.items.reduce((n, i) => n + i.qty, 0), item_weight: Math.max(0.5, s.weightKg), amount_to_collect: Math.round(s.cod) } });
+      return { trackingNo: r.data?.consignment_id, providerId: r.data?.consignment_id };
+    },
+    async track(c, s) {
+      const r = await api(`${this.host}/orders/${s.providerId}/info`, { method: "GET", headers: await this.headers(c) });
+      const t = String(r.data?.order_status || "").toLowerCase();
+      const status = /deliver/.test(t) && !/partial|fail/.test(t) ? "delivered" : /partial/.test(t) ? "partial" : /return/.test(t) ? "returning" : /transit|hub|sorting/.test(t) ? "in_transit" : /picked/.test(t) ? "picked" : /hold|fail/.test(t) ? "failed" : null;
+      return status ? { status, note: t } : null;
+    },
+    cancel: async () => { throw fail(400, "Pathao parcels are cancelled in the Pathao panel"); },
+    returnPickup: async () => { throw fail(400, "Ask Pathao for the return pickup in their panel"); },
+  },
+};
+
+async function ensure(org) {
+  if (await Courier.exists({ organizationId: org })) return;
+  await Courier.insertMany([{ organizationId: org, key: "manual", name: "Own rider", zones: [], cod: true, baseCost: 60, perKg: 15, slaDays: 2, rank: 20 }, { organizationId: org, key: "sandbox", name: "Sandbox courier", zones: [], cod: true, baseCost: 70, perKg: 15, slaDays: 3, rank: 50, enabled: SANDBOX }]);
+}
+async function list(org) {
+  await ensure(org);
+  const rows = await Courier.find({ organizationId: org }).sort({ rank: 1 }).lean();
+  return [...rows, ...Object.entries(ADAPTERS).filter(([k]) => !rows.some((r) => r.key === k)).map(([key, a]) => ({ key, name: a.name, enabled: false, rank: 99 }))].map((c) => ({ ...c, fields: ADAPTERS[c.key]?.fields || [] }));
+}
+async function save(org, { key, ...b }) {
+  const a = ADAPTERS[key];
+  if (!a) throw fail(400, "Unknown courier");
+  const set = { name: String(b.name || a.name).slice(0, 60), zones: [].concat(b.zones || []).filter(Boolean), maxKg: Number(b.maxKg) || 20, cod: b.cod !== false, baseCost: Number(b.baseCost) || 0, perKg: Number(b.perKg) || 0, slaDays: Number(b.slaDays) || 3, rank: Number(b.rank) || 10, enabled: !!b.enabled };
+  const given = Object.fromEntries((a.fields || []).filter((f) => b[f]).map((f) => [f, String(b[f])]));
+  if (Object.keys(given).length) set.credentials = encrypt(JSON.stringify(given));
+  await Courier.updateOne({ organizationId: org, key }, { $set: set }, { upsert: true });
+}
+
+// The rules: can it go there, carry it, collect the money? Then the cheapest, then the fastest.
+async function choose(org, order, weightKg = order.weightKg || 0.5) {
+  await ensure(org);
+  const cod = order.paymentMethod === "COD" && !order.paid;
+  const rows = (await Courier.find({ organizationId: org, enabled: true }).select("+credentials").lean())
+    .filter((c) => (SANDBOX || c.key !== "sandbox") && (!c.zones?.length || c.zones.includes(order.zone)) && weightKg <= c.maxKg && (!cod || c.cod) && (!ADAPTERS[c.key].fields || c.credentials));
+  const quoted = await Promise.all(rows.map(async (c) => ({ courier: c, cost: await ADAPTERS[c.key].quote(c, { weightKg }) })));
+  return quoted.sort((a, b) => a.cost - b.cost || a.courier.slaDays - b.courier.slaDays || a.courier.rank - b.courier.rank);
+}
+
+// Address check before a parcel is booked
+function addressProblems(order) {
+  const p = [];
+  if (String(order.address || "").length < 10) p.push("the address is too short");
+  if (!order.district) p.push("the district is missing");
+  if (!/^01[3-9]\d{8}$/.test(order.phone)) p.push("the phone number is not valid");
+  return p;
+}
+
+async function createShipment(org, { orderId, courierKey, weightKg, items, kind = "delivery", pickupAt }, by) {
+  const order = await Order.findOne({ _id: orderId, organizationId: org }).lean();
+  if (!order) throw fail(404, "Order not found");
+  if (kind === "delivery") {
+    if (!["confirmed", "processing", "packed", "partially_fulfilled"].includes(order.status)) throw fail(400, "Confirm the order first");
+    const bad = addressProblems(order);
+    if (bad.length) throw fail(400, `Fix the address first: ${bad.join(", ")}`);
+    if (await Shipment.exists({ organizationId: org, orderId, kind: "delivery", status: { $nin: ["cancelled", "returned", "failed"] }, ...(items?.length ? { items: [] } : {}) })) throw fail(409, "This order already has a parcel");
+  }
+  const weight = Number(weightKg) || order.weightKg || 0.5;
+  const options = await choose(org, order, weight);
+  const pick = courierKey ? options.find((o) => o.courier.key === courierKey) : options[0];
+  if (!pick) throw fail(400, courierKey ? "This courier can't take this parcel (zone, weight, COD or keys)" : "No courier can take this parcel. Check Fulfilment → Couriers.");
+  const cod = kind === "delivery" && order.paymentMethod === "COD" && !order.paid ? M.sub(order.total, order.paidAmount || 0) : 0;
+  const shipment = await Shipment.create({ organizationId: org, orderId, orderNo: order.orderNo, courierKey: pick.courier.key, kind, weightKg: weight, cod, cost: pick.cost, items: items || [], pickupAt: pickupAt || null });
+  try {
+    const a = ADAPTERS[pick.courier.key];
+    const r = kind === "return" ? await a.returnPickup(pick.courier, shipment) : await a.create(pick.courier, shipment, order);
+    Object.assign(shipment, { trackingNo: r.trackingNo, providerId: r.providerId || "" });
+    await shipment.save();
+  } catch (e) {
+    shipment.status = "failed"; shipment.failReason = e.message;
+    await shipment.save();
+    throw e;
+  }
+  await event(org, shipment, "created", `Booked by ${by}`);
+  if (kind === "delivery") {
+    const orders = require("./orders");
+    const fresh = async () => (await Order.findOne({ _id: orderId, organizationId: org }).lean()).status;
+    if (["confirmed", "processing"].includes(await fresh())) await orders.changeStatus(org, orderId, "packed", { by, tell: false });
+    if (await fresh() === "packed") await orders.changeStatus(org, orderId, items?.length ? "partially_fulfilled" : "shipped", { by, courierName: pick.courier.name, trackingNo: shipment.trackingNo, items });
+  }
+  return shipment.toObject();
+}
+
+async function event(org, shipment, status, note = "", eventId = null) {
+  try { await TrackingEvent.create({ organizationId: org, shipmentId: shipment._id, status, note, at: new Date(), eventId: eventId ? String(eventId) : null }); return true; } catch (e) { if (e.code === 11000) return false; throw e; }
+}
+
+// A new state from a courier's webhook or our polling -> shipment -> order -> customer (FR-COM-DEL-02)
+async function update(org, shipmentId, { status, note = "", eventId = null }, by = "courier") {
+  if (!STATES.includes(status)) throw fail(400, "Unknown parcel state");
+  const s = await Shipment.findOne({ _id: shipmentId, organizationId: org });
+  if (!s) throw fail(404, "Parcel not found");
+  if (s.status === status) return s.toObject();
+  if (!(await event(org, s, status, note, eventId))) return s.toObject(); // the same event again
+  Object.assign(s, { status, lastEventAt: new Date(), ...(status === "failed" ? { failReason: note } : {}) });
+  await s.save();
+  const orders = require("./orders");
+  const order = await Order.findOne({ _id: s.orderId, organizationId: org }).lean();
+  if (s.kind === "delivery" && order) {
+    if (status === "delivered" && ["shipped", "partially_fulfilled"].includes(order.status)) await orders.changeStatus(org, order._id, "delivered", { by, note: `${s.courierKey}: delivered` });
+    if (status === "returned" && ["shipped", "partially_fulfilled"].includes(order.status)) await orders.changeStatus(org, order._id, "returned", { by, note: `${s.courierKey}: returned` });
+    if (status === "failed") { await notify(org, `Delivery failed: #${order.orderNo}`, note || "Call the customer", "fulfilment"); await emit(org, "delivery.failed", { orderId: order._id, orderNo: order.orderNo, note }); }
+  }
+  if (s.kind === "return" && status === "delivered") await require("./returns").received(org, s.orderId, by);
+  return s.toObject();
+}
+
+async function trackOne(org, id) {
+  const s = await Shipment.findOne({ _id: id, organizationId: org }).lean();
+  if (!s) throw fail(404, "Parcel not found");
+  const c = await Courier.findOne({ organizationId: org, key: s.courierKey }).select("+credentials").lean();
+  const r = c && (await ADAPTERS[s.courierKey].track(c, s));
+  return r ? update(org, id, r, s.courierKey) : s;
+}
+
+// Every 30 minutes: ask the couriers about parcels on the way
+async function pollAll() {
+  const rows = await runSystem(() => Shipment.find({ status: { $in: ["created", "picked", "in_transit", "out_for_delivery", "returning"] }, courierKey: { $nin: ["manual", "sandbox"] } }).select("organizationId").limit(1000).lean());
+  for (const s of rows) await runTenant(s.organizationId, () => trackOne(s.organizationId, s._id)).catch((e) => console.warn("track:", e.message));
+  return rows.length;
+}
+
+async function cancel(org, id, by) {
+  const s = await Shipment.findOne({ _id: id, organizationId: org });
+  if (!s) throw fail(404, "Parcel not found");
+  if (!["created", "failed"].includes(s.status)) throw fail(400, "The parcel is already on the way");
+  const c = await Courier.findOne({ organizationId: org, key: s.courierKey }).select("+credentials").lean();
+  await ADAPTERS[s.courierKey].cancel(c, s);
+  return update(org, id, { status: "cancelled", note: `Cancelled by ${by}` }, by);
+}
+
+// A4/A6 label to print
+async function label(org, id) {
+  const s = await Shipment.findOne({ _id: id, organizationId: org }).lean();
+  if (!s) throw fail(404, "Parcel not found");
+  const [o, shop, c] = await Promise.all([Order.findOne({ _id: s.orderId, organizationId: org }).lean(), Organization.findById(org).select("name phone").lean(), Courier.findOne({ organizationId: org, key: s.courierKey }).lean()]);
+  const e = (x) => String(x ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
+  return `<!doctype html><meta charset="utf-8"><title>${e(s.trackingNo)}</title><style>body{font-family:system-ui,"Noto Sans Bengali",sans-serif;width:380px;margin:16px auto;border:2px solid #000;padding:14px}h2{margin:0}.b{border-top:1px dashed #000;margin-top:10px;padding-top:10px}.t{font:700 24px monospace;letter-spacing:2px}@media print{button{display:none}}</style><button onclick="print()">Print</button>
+<h2>${e(shop?.name)}</h2>${e(shop?.phone)}<div class="b"><b>${e(c?.name || s.courierKey)}</b><div class="t">${e(s.trackingNo)}</div>Order ${e(s.orderNo)} · ${s.weightKg} kg${s.kind === "return" ? " · RETURN" : ""}</div><div class="b"><b>${e(o?.customerName)}</b><br>${e(o?.phone)}<br>${e(o?.address)}${o?.district ? ", " + e(o.district) : ""}</div><div class="b">${o?.items.map((i) => `${e(i.name)} ${e(i.variantName)} × ${i.qty}`).join("<br>")}</div><div class="b"><b style="font-size:20px">COD: ৳${s.cod}</b></div>`;
+}
+
+module.exports = { ADAPTERS, STATES, ensure, list, save, choose, createShipment, update, trackOne, pollAll, cancel, label, addressProblems };

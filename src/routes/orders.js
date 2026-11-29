@@ -4,6 +4,7 @@ const { Order, Organization } = require("../models");
 const { handle, fail } = require("../lib/errors");
 const { escapeRegex, dhakaMidnight, DAY, taka } = require("../lib/utils");
 const orders = require("../services/orders");
+const { need, needBranch, branchFilter, can } = require("../platform/permissions");
 
 function listQuery(org, q) {
   const f = { organizationId: org };
@@ -24,7 +25,7 @@ function listQuery(org, q) {
 router.get("/", handle(async (req, res) => {
   const page = Math.max(1, parseInt(req.query.page, 10) || 1);
   const perPage = 30;
-  const filter = listQuery(req.org, req.query);
+  const filter = { ...listQuery(req.org, req.query), ...branchFilter(req) };
   const [rows, total, byStatus] = await Promise.all([
     Order.find(filter).sort({ createdAt: -1 }).skip((page - 1) * perPage).limit(perPage).lean(),
     Order.countDocuments(filter),
@@ -34,7 +35,7 @@ router.get("/", handle(async (req, res) => {
 }));
 
 router.get("/export.csv", handle(async (req, res) => {
-  const rows = await Order.find(listQuery(req.org, req.query)).sort({ createdAt: -1 }).limit(10000).lean();
+  const rows = await Order.find({ ...listQuery(req.org, req.query), ...branchFilter(req) }).sort({ createdAt: -1 }).limit(10000).lean();
   const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
   const header = ["Order", "Date", "Status", "Customer", "Phone", "Address", "District", "Items", "Subtotal", "Delivery", "Discount", "Total", "Payment", "Paid", "Courier", "Tracking"];
   const lines = rows.map((o) => [o.orderNo, new Date(o.createdAt).toISOString().slice(0, 16).replace("T", " "), orders.STATUS_LABEL[o.status], o.customerName, o.phone, o.address, o.district, o.items.map((i) => `${i.name}${i.variantName ? ` (${i.variantName})` : ""} x${i.qty}`).join("; "), o.subtotal, o.deliveryFee, o.discount, o.total, o.paymentMethod, o.paid ? "yes" : "no", o.courierName, o.trackingNo].map(cell).join(","));
@@ -54,6 +55,7 @@ router.post("/quote", handle(async (req, res) => {
 router.get("/:id", handle(async (req, res) => {
   const o = await Order.findOne({ _id: req.params.id, organizationId: req.org }).lean();
   if (!o) throw fail(404, "Order not found");
+  needBranch(req, o.branchId);
   // The customer's other orders (same phone): good to know before the call
   const others = (await Order.find({ organizationId: req.org, phone: o.phone }).select("status").lean()).filter((x) => x._id !== o._id);
   const count = (s) => others.filter((x) => x.status === s).length;
@@ -62,21 +64,25 @@ router.get("/:id", handle(async (req, res) => {
 }));
 
 router.post("/", handle(async (req, res) => {
-  const order = await orders.createOrder(req.org, { ...req.body, source: "manual" }, req.user.name);
+  needBranch(req, req.body.branchId);
+  const order = await orders.createOrder(req.org, { ...req.body, source: "manual", idemKey: req.headers["idempotency-key"] ? `api:${req.headers["idempotency-key"]}` : null }, req.user.name);
   res.json(order);
 }));
 
 router.put("/:id", handle(async (req, res) => {
-  res.json(await orders.editOrder(req.org, req.params.id, req.body));
+  if ("paid" in req.body) need(req, can(req, "payments.edit") ? "payments.edit" : "orders.approve");
+  res.json(await orders.editOrder(req.org, req.params.id, req.body, req.user.name));
 }));
 
+router.post("/:id/verify-cod", handle(async (req, res) => res.json(await orders.verifyCod(req.org, req.params.id, req.user.name))));
 router.post("/:id/no-answer", handle(async (req, res) => {
   res.json(await orders.noAnswer(req.org, req.params.id, req.user.name));
 }));
 
 // { status, note, courierName, trackingNo, restock }
 router.post("/:id/status", handle(async (req, res) => {
-  const { status, ...options } = req.body;
+  const { status, courierName, trackingNo, note, items } = req.body;
+  const options = { courierName, trackingNo, note, items };
   res.json(await orders.changeStatus(req.org, req.params.id, status, { ...options, by: req.user.name }));
 }));
 
@@ -85,17 +91,19 @@ router.get("/:id/invoice", handle(async (req, res) => {
   const [o, shop] = await Promise.all([Order.findOne({ _id: req.params.id, organizationId: req.org }).lean(), Organization.findById(req.org).lean()]);
   if (!o) throw fail(404, "Order not found");
   const e = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const cod = o.paymentMethod === "COD" && !o.paid ? o.total : 0;
+  const invoice = await orders.invoiceNo(req.org, o);
+  const cod = o.paymentMethod === "COD" && !o.paid ? Math.max(0, o.total - (o.paidAmount || 0)) : 0;
   res.type("html").send(`<!doctype html><html><head><meta charset="utf-8"><title>${e(o.orderNo)}</title>
 <style>body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;color:#111}table{width:100%;border-collapse:collapse;margin:16px 0}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left}td:last-child,th:last-child{text-align:right}.big{font-size:20px;font-weight:700}.muted{color:#666}@media print{button{display:none}}</style></head><body>
 <button onclick="print()" style="float:right;padding:8px 14px">Print / Save PDF</button>
 <div class="big">${e(shop?.name || "Invoice")}</div><div class="muted">${e(shop?.phone || "")}</div>
-<p><b>Order ${e(o.orderNo)}</b> · ${new Date(o.createdAt).toLocaleDateString("en-GB", { timeZone: "Asia/Dhaka" })}</p>
+<p><b>Invoice ${e(invoice)}</b> · <b>Order ${e(o.orderNo)}</b> · ${new Date(o.createdAt).toLocaleDateString("en-GB", { timeZone: "Asia/Dhaka" })}</p>
 <p><b>${e(o.customerName)}</b> · ${e(o.phone)}<br>${e(o.address)}${o.district ? ", " + e(o.district) : ""}</p>
 <table><tr><th>Item</th><th>Qty</th><th>Price</th><th>Amount</th></tr>
 ${o.items.map((i) => `<tr><td>${e(i.name)}${i.variantName ? ` (${e(i.variantName)})` : ""}</td><td>${i.qty}</td><td>${taka(i.price)}</td><td>${taka(i.price * i.qty)}</td></tr>`).join("")}
 <tr><td colspan="3">Delivery (${e(o.zone || "")})</td><td>${taka(o.deliveryFee)}</td></tr>
 ${o.discount ? `<tr><td colspan="3">Discount</td><td>-${taka(o.discount)}</td></tr>` : ""}
+${(o.taxLines || []).map((t) => `<tr><td colspan="3">${e(t.name)} ${t.percent}%${t.inclusive ? " (included)" : ""}</td><td>${taka(t.amount)}</td></tr>`).join("")}
 <tr><td colspan="3"><b>Total</b></td><td><b>${taka(o.total)}</b></td></tr></table>
 <p class="big">Collect (COD): ${taka(cod)}</p>
 ${o.trackingNo ? `<p>${e(o.courierName)} · ${e(o.trackingNo)}</p>` : ""}${shop?.returnPolicy ? `<p class="muted">${e(shop.returnPolicy)}</p>` : ""}

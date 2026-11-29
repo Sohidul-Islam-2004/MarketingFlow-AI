@@ -5,7 +5,7 @@ import { esc, shortTime, onAction, chips, $ } from "../ui.js";
 import { openPostEditor } from "../postEditor.js";
 import { row, leadIcon } from "../mobile/kit.js";
 
-const STATUS_COLOR = { Draft: "yellow", Scheduled: "blue", Publishing: "blue", Published: "green", "Partly published": "red", Failed: "red" };
+const STATUS_COLOR = { "Needs Review": "yellow", Approved: "green", Cancelled: "red", Draft: "yellow", Scheduled: "blue", Publishing: "blue", Published: "green", "Partly published": "red", Failed: "red" };
 const STATUS_TONE = { yellow: "amber", blue: "blue", green: "green", red: "red" };
 let statusFilter = "";
 let language = "bn";

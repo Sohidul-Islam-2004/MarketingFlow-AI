@@ -1,0 +1,179 @@
+# MarketingFlow AI V2: the whole stack.
+#   docker compose -p marketingflow-ai-v2 up -d --build      -> http://localhost:3100
+#
+# Host ports are chosen so this stack can run next to the older "marketingflow-ai" stack (3000, 4000, 5678, 6379…).
+# Only the web app is published. MongoDB, Redis, MinIO and the AI runtime are private (SRS AI-INF-03, NFR-SCALE-01).
+#
+# n8n: by default the app uses the n8n that already runs on http://localhost:5678 (host.docker.internal:5678).
+# To run a dedicated n8n in queue mode with its own workers (SRS WF-03) instead:
+#   docker compose -p marketingflow-ai-v2 --profile n8n up -d     -> http://localhost:5679
+name: marketingflow-ai-v2
+
+x-app-env: &app-env
+  PORT: 3000
+  DATABASE_URL: mongodb://mongo:27017/marketingflow_v2?replicaSet=rs0
+  DNS_SERVERS: system
+  REDIS_URL: redis://redis:6379
+  OLLAMA_URL: http://ollama:11434
+  S3_ENDPOINT: http://minio:9000
+  S3_BUCKET: marketingflow-v2
+  N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-http://host.docker.internal:5678/webhook/marketingflow-v2}
+  N8N_HEALTH_URL: ${N8N_HEALTH_URL:-http://host.docker.internal:5678/healthz}
+
+x-app: &app
+  image: marketingflow-ai-v2-app
+  restart: unless-stopped
+  env_file: .env
+  extra_hosts: ["host.docker.internal:host-gateway"]
+  networks: [core, ai]
+
+services:
+  mongo:
+    image: mongo:7
+    container_name: mf2-mongo
+    restart: unless-stopped
+    # A one-node replica set, because transactions (stock, payments) need one
+    command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.5"]
+    volumes: [mongo_data:/data/db]
+    networks: [core]
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval \"try { rs.status().ok } catch (e) { rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]}) }; quit(db.hello().isWritablePrimary ? 0 : 1)\""]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+      start_period: 10s
+
+  redis:
+    image: redis:7-alpine
+    container_name: mf2-redis
+    restart: unless-stopped
+    # noeviction: BullMQ needs it. The AI cache uses TTLs.
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes: [redis_data:/data]
+    networks: [core]
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 5s, retries: 20 }
+
+  minio:
+    image: bitnamilegacy/minio:latest
+    container_name: mf2-minio
+    restart: unless-stopped
+    environment:
+      MINIO_ROOT_USER: ${S3_ACCESS_KEY}
+      MINIO_ROOT_PASSWORD: ${S3_SECRET_KEY}
+      MINIO_DEFAULT_BUCKETS: marketingflow-v2
+    volumes: [minio_data:/bitnami/minio/data]
+    networks: [core]
+    healthcheck: { test: ["CMD-SHELL", "curl -fs http://localhost:9000/minio/health/live"], interval: 5s, timeout: 5s, retries: 20, start_period: 15s }
+
+  # Dedicated AI server (SRS 11.5). No published port; only the app's AI Gateway reaches it on the "ai" network.
+  # No NVIDIA GPU? Remove the "deploy" block (Ollama then uses the CPU).
+  ollama:
+    image: ollama/ollama:latest
+    container_name: mf2-ollama
+    restart: unless-stopped
+    environment:
+      OLLAMA_KEEP_ALIVE: 10m
+      OLLAMA_MAX_LOADED_MODELS: "2"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_FLASH_ATTENTION: "1"
+      OLLAMA_KV_CACHE_TYPE: q8_0 # the model and its context fit into a 4 GB GPU
+    volumes: [ollama_data:/root/.ollama]
+    networks: [ai]
+    deploy:
+      resources:
+        reservations:
+          devices: [{ driver: nvidia, count: all, capabilities: [gpu] }]
+    healthcheck: { test: ["CMD", "ollama", "list"], interval: 10s, timeout: 10s, retries: 12 }
+
+  # Downloads the models once, then exits
+  ollama-models:
+    image: ollama/ollama:latest
+    container_name: mf2-ollama-models
+    restart: "no"
+    environment: { OLLAMA_HOST: "http://ollama:11434" }
+    entrypoint: ["/bin/sh", "-c", "ollama pull qwen3:4b && ollama pull qwen3:1.7b && ollama pull bge-m3 && ollama list"]
+    networks: [ai]
+    depends_on: { ollama: { condition: service_healthy } }
+
+  # Web + API (stateless)
+  web:
+    <<: *app
+    build: .
+    container_name: mf2-web
+    environment: { <<: *app-env, JOBS: "off" }
+    volumes: [uploads:/app/uploads]
+    ports: ["${WEB_PORT:-3100}:3000"]
+    depends_on:
+      mongo: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      minio: { condition: service_healthy }
+    healthcheck: { test: ["CMD", "node", "docker/healthcheck.js"], interval: 10s, timeout: 5s, retries: 15, start_period: 25s }
+
+  # Background jobs: BullMQ queues + schedules
+  worker:
+    <<: *app
+    container_name: mf2-worker
+    command: ["node", "worker.js"]
+    environment: { <<: *app-env, PORT: 3000 }
+    volumes: [uploads:/app/uploads]
+    depends_on:
+      web: { condition: service_healthy }
+    healthcheck: { test: ["CMD", "node", "docker/healthcheck.js"], interval: 10s, timeout: 5s, retries: 15, start_period: 25s }
+
+  # ----- optional dedicated n8n (profile "n8n"): queue mode, main + worker -----
+  n8n-postgres:
+    profiles: [n8n]
+    image: postgres:16-alpine
+    container_name: mf2-n8n-postgres
+    restart: unless-stopped
+    environment: { POSTGRES_USER: n8n, POSTGRES_PASSWORD: "${N8N_DB_PASSWORD:-}", POSTGRES_DB: n8n }
+    volumes: [n8n_pg_data:/var/lib/postgresql/data]
+    networks: [core]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U n8n"], interval: 5s, timeout: 5s, retries: 20 }
+
+  n8n:
+    profiles: [n8n]
+    image: n8nio/n8n:latest
+    container_name: mf2-n8n
+    restart: unless-stopped
+    environment: &n8n-env
+      EXECUTIONS_MODE: queue
+      QUEUE_BULL_REDIS_HOST: redis
+      QUEUE_BULL_REDIS_DB: "2"
+      DB_TYPE: postgresdb
+      DB_POSTGRESDB_HOST: n8n-postgres
+      DB_POSTGRESDB_USER: n8n
+      DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD:-}
+      DB_POSTGRESDB_DATABASE: n8n
+      N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-}
+      WEBHOOK_URL: http://localhost:5679/
+      GENERIC_TIMEZONE: Asia/Dhaka
+    ports: ["5679:5678"]
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [core]
+    depends_on:
+      n8n-postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  n8n-worker:
+    profiles: [n8n]
+    image: n8nio/n8n:latest
+    container_name: mf2-n8n-worker
+    restart: unless-stopped
+    command: worker --concurrency=10
+    environment: *n8n-env
+    extra_hosts: ["host.docker.internal:host-gateway"]
+    networks: [core]
+    depends_on: { n8n: { condition: service_started } }
+
+networks:
+  core:
+  ai:
+
+volumes:
+  uploads:
+  mongo_data:
+  redis_data:
+  minio_data:
+  ollama_data:
+  n8n_pg_data:

@@ -1,14 +1,15 @@
-// Connects to MongoDB and upgrades data saved by the old version of the app (safe to run every start).
+// Connects to MongoDB and upgrades data saved by the old version of the app (once: Setting "legacyUpgrade").
 const dns = require("dns");
 const mongoose = require("mongoose");
 const { DATABASE_URL, DNS_SERVERS, DEFAULT_TENANT } = require("./config");
+const { runSystem } = require("./lib/tenant");
 
 async function connectDB() {
   if (!DATABASE_URL) throw new Error("DATABASE_URL is missing in .env");
   if (DNS_SERVERS !== "system") dns.setServers(DNS_SERVERS.split(",").map((s) => s.trim()));
   await mongoose.connect(DATABASE_URL);
   console.log("✅ MongoDB connected");
-  await upgradeOldData().catch((e) => console.error("Data upgrade failed:", e.message));
+  await runSystem(upgradeOldData).catch((e) => console.error("Data upgrade failed:", e.message));
 }
 
 // Old version -> new version. Uses the raw collections so old field shapes can't break anything.
@@ -16,6 +17,9 @@ async function upgradeOldData() {
   const db = mongoose.connection.db;
   if (!db) return;
   const col = (name) => db.collection(name);
+  // Make sure the default workspace exists (the first sign-up takes it over)
+  await col("organizations").updateOne({ _id: DEFAULT_TENANT }, { $setOnInsert: { name: "My business", createdAt: new Date() } }, { upsert: true });
+  if (await col("settings").findOne({ _id: "legacyUpgrade" })) return;
 
   // Orders: old statuses -> the 8 statuses this version uses
   const orderStatus = { processing: "confirmed", out_for_delivery: "shipped", failed_delivery: "shipped", return_requested: "delivered", returned_to_sender: "returned", returned_restocked: "returned", returned_damaged: "returned", return_rejected: "delivered", rejected: "cancelled" };
@@ -59,8 +63,7 @@ async function upgradeOldData() {
     await col("users").updateOne({ _id: u._id }, { $set: { organizationId: m?.organizationId || DEFAULT_TENANT } });
   }
 
-  // Make sure the default workspace exists (the first sign-up takes it over)
-  await col("organizations").updateOne({ _id: DEFAULT_TENANT }, { $setOnInsert: { name: "My business", createdAt: new Date() } }, { upsert: true });
+  await col("settings").updateOne({ _id: "legacyUpgrade" }, { $set: { value: new Date() } }, { upsert: true });
 }
 
 module.exports = { connectDB };

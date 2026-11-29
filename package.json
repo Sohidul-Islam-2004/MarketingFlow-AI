@@ -1,22 +1,44 @@
 {
   "name": "marketingflow-ai",
-  "version": "2.3.0",
+  "version": "4.0.0",
   "private": true,
   "description": "AI sales inbox, orders, inventory and Facebook/Instagram publishing for Bangladeshi F-commerce shops",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
     "dev": "node --watch server.js",
+    "worker": "node worker.js",
+    "lint": "eslint .",
+    "check:paid-ai": "node scripts/check-paid-ai.js",
+    "test:unit": "node --test tests/unit.test.js",
+    "test:e2e": "node --test --test-concurrency=1 tests/e2e.test.js",
+    "test": "npm run lint && npm run check:paid-ai && npm run test:unit",
+    "test:resilience": "node --test tests/resilience.test.js",
+    "test:n8n": "node --test --test-concurrency=1 tests/n8n.test.js",
+    "n8n:build": "node scripts/build-n8n.js",
     "seed": "node scripts/seed-products.js"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
+    "bullmq": "^6.7.10",
     "dotenv": "^16.4.5",
+    "exceljs": "^4.4.0",
     "express": "^4.22.3",
+    "ioredis": "^6.1.0",
+    "mammoth": "^1.13.0",
+    "minio": "^8.0.7",
     "mongoose": "^8.9.0",
     "multer": "^1.4.5-lts.1",
+    "nodemailer": "^10.6.1",
+    "puppeteer-core": "^25.19.0",
+    "unpdf": "^2.2.3",
     "web-push": "^3.6.7"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "eslint": "^10.16.0",
+    "globals": "^17.14.0"
   }
 }

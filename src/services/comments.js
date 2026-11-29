@@ -14,6 +14,9 @@ const { notify } = require("../lib/notify");
 const { priceOf } = require("./stock");
 const { activeOffer, offerLabel } = require("../lib/offer");
 const messenger = require("./messenger");
+const { emit } = require("../platform/events");
+const { runTenant } = require("../lib/tenant");
+const V = require("../ai/validate");
 
 const RULES = [
   ["complaint", /(fake|ভুয়া|বাটপার|batpar|প্রতারক|scam|cheat|worst|খারাপ|kharap|নষ্ট|damaged|broken|refund|রিফান্ড|ফেরত|পাইনি|pai nai|paini|not received|ধোকা|dhoka|বাজে|baje)/i],
@@ -92,6 +95,7 @@ async function sendDm(org, comment) {
 }
 
 async function postPublicReply(org, comment, text) {
+  if (personal(text)) throw Object.assign(new Error("A public reply can't hold a phone number, email or order number. Send it as a private message."), { status: 400 });
   if (!isSimulated(comment)) {
     const { token } = await pageToken(org, comment.pageId);
     // Instagram: /{comment}/replies, Facebook: /{comment}/comments
@@ -110,7 +114,8 @@ async function hideOnFacebook(org, comment, hidden = true) {
 }
 
 // Called for every new comment (from the webhook or the simulator)
-async function handleNewComment(org, { platform = "Facebook", pageId, commentId, postId, fromName, message }) {
+const handleNewComment = (org, input) => runTenant(org, () => newComment(org, input));
+async function newComment(org, { platform = "Facebook", pageId, commentId, postId, fromName, message }) {
   const o = await Organization.findById(org).select("comments zones suspended expiresAt").lean();
   const settings = { autoReply: true, sendDm: true, delaySec: 30, needApproval: false, hideSpam: false, blockedWords: [], ...(o?.comments || {}) };
   if (blockedReason(o)) Object.assign(settings, { autoReply: false, sendDm: false, hideSpam: false }); // suspended / plan ended: comments are only saved
@@ -147,7 +152,12 @@ async function handleNewComment(org, { platform = "Facebook", pageId, commentId,
   const text = settings.autoReply ? templateReply(category, product, o?.zones?.length ? o.zones : DEFAULT_ZONES) : "";
   if (!text) {
     comment.status = comment.dmSent ? "replied" : category === "other" ? "needs_human" : "ignored";
-    if (category === "other") comment.note = "question the engine doesn't understand: reply yourself";
+    if (category === "other") {
+      comment.note = "question the engine doesn't understand: reply yourself";
+      await comment.save();
+      if (settings.autoReply || settings.sendDm) await emit(org, "comment.unclear", { commentId: comment._id }, { id: `comment:${comment._id}` }); // WF-MKT-007: the model has a look
+      return comment;
+    }
     return comment.save();
   }
   comment.reply = text;
@@ -156,6 +166,41 @@ async function handleNewComment(org, { platform = "Facebook", pageId, commentId,
     comment.status = "waiting";
     comment.replySendAt = new Date(Date.now() + Math.max(0, Math.min(600, settings.delaySec)) * 1000);
   }
+  return comment.save();
+}
+
+// The model's opinion about a comment the rules did not understand (FR-MKT-COM-02/03). Only safe intents above the
+// shop's confidence are answered; everything else gets a suggestion and waits for a person.
+const SAFE = { price: "price", availability: "stock", product_question: "size", order: "order", delivery: "delivery", lead: "order", praise: "praise" };
+async function applyModel(org, comment, d) {
+  const confidence = Math.round((d.confidence > 1 ? d.confidence / 100 : d.confidence) * 100) || 0;
+  Object.assign(comment, { classifiedBy: "model", confidence, note: `model: ${d.intent} (${confidence}%)` });
+  if (["spam", "abuse"].includes(d.intent)) { comment.category = "spam"; comment.status = "needs_human"; await comment.save(); return { outcome: "needs_human" }; }
+  if (["complaint", "refund"].includes(d.intent) || d.sentiment === "negative") { comment.category = "complaint"; comment.status = "needs_human"; await comment.save(); await notify(org, `${comment.fromName} left a complaint`, comment.message.slice(0, 140), "comments"); return { outcome: "complaint" }; }
+  const category = SAFE[d.intent];
+  const o = await Organization.findById(org).select("comments zones").lean();
+  const products = await Product.find({ organizationId: org, archived: { $ne: true } }).lean();
+  const text = category ? templateReply(category, mentionedProducts(comment.message, products)[0] || null, o?.zones?.length ? o.zones : DEFAULT_ZONES) : "";
+  comment.category = category || "other";
+  comment.suggestion = text;
+  const mode = await require("./support").replyMode(org, `${comment.platform} comment`, d.intent);
+  const need = mode.threshold ?? 75;
+  if (!text || confidence < need || mode.mode === "off") { comment.status = "needs_human"; await comment.save(); return { outcome: "needs_human", suggestion: text }; }
+  if (o?.comments?.sendDm !== false && BUYING.includes(category)) await sendDm(org, comment).catch((e) => (comment.error = `DM failed: ${e.message}`));
+  comment.reply = text;
+  if (mode.mode === "suggest" || o?.comments?.needApproval) comment.status = "approval";
+  else { comment.status = "waiting"; comment.replySendAt = new Date(Date.now() + Math.max(0, Math.min(600, o?.comments?.delaySec ?? 30)) * 1000); }
+  await comment.save();
+  return { outcome: comment.status };
+}
+// A public reply must not show personal or order data (FR-COM-AR-05)
+const personal = (text) => /01[3-9]\d{8}|০১[৩-৯][০-৯]{8}|[\w.+-]+@[\w-]+\.\w+|ORD-?\d{4,}|#\d{5,}/.test(text) && V.maskPII(text) !== text;
+
+async function removeOnPlatform(org, comment, by) {
+  if (!isSimulated(comment)) { const { token } = await pageToken(org, comment.pageId); await graph(`/${comment.commentId}`, { token, method: "DELETE" }); }
+  comment.actions.push({ action: "delete", by, at: new Date(), ref: comment.commentId });
+  comment.status = "ignored";
+  comment.note = "deleted";
   return comment.save();
 }
 
@@ -169,4 +214,4 @@ async function sendWaitingReplies() {
   }
 }
 
-module.exports = { categorize, templateReply, handleNewComment, sendWaitingReplies, postPublicReply, sendDm, hideOnFacebook, isSimulated };
+module.exports = { applyModel, removeOnPlatform, categorize, templateReply, handleNewComment, sendWaitingReplies, postPublicReply, sendDm, hideOnFacebook, isSimulated };

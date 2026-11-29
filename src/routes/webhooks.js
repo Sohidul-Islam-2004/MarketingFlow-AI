@@ -2,6 +2,7 @@
 // The callback URL is registered automatically when the server starts (services/webhookSetup.js).
 const router = require("express").Router();
 const crypto = require("crypto");
+const { runSystem } = require("../lib/tenant");
 const { SocialAccount, Conversation, ProcessedEvent } = require("../models");
 const { graph } = require("../lib/graph");
 const { decrypt } = require("../lib/crypto");
@@ -26,8 +27,8 @@ router.post("/", async (req, res) => {
     return got.length === expected.length && crypto.timingSafeEqual(got, expected);
   });
   if (!signedBy) return res.sendStatus(401); // no known app signed it (or no app is set up at all)
-  res.sendStatus(200); // answer Meta quickly, then work
-  handleEvents(req.body).catch((e) => console.error("Webhook:", e));
+  try { await require("../services/webhookEvents").accept(req.body); } catch (e) { console.error("Webhook:", e.message); return res.sendStatus(500); } // Meta sends it again
+  res.sendStatus(200); // saved; the queue works on it
 });
 
 // Runs only once per event id (Meta sometimes sends the same event again)
@@ -36,14 +37,15 @@ async function firstTime(id) {
   catch (e) { if (e.code === 11000) return false; throw e; }
 }
 
-async function handleEvents(body) {
+const handleEvents = (body) => runSystem(() => eachEvent(body));
+async function eachEvent(body) {
   for (const entry of body.entry || []) {
     if (body.object === "page") {
       const page = await SocialAccount.findOne({ platform: "Facebook", accountId: String(entry.id) }).select("+accessToken");
       if (!page) continue;
       await SocialAccount.updateOne({ _id: page._id }, { lastWebhookAt: new Date() });
-      for (const event of entry.messaging || []) await onMessage(page, event).catch((e) => console.error("message:", e));
-      for (const change of entry.changes || []) if (change.field === "feed") await onFeedChange(page, change.value || {}).catch((e) => console.error("comment:", e));
+      for (const event of entry.messaging || []) await onMessage(page, event);
+      for (const change of entry.changes || []) if (change.field === "feed") await onFeedChange(page, change.value || {});
     }
     if (body.object === "instagram") {
       // entry.id = the Instagram account. Replies go out through its Facebook Page, so we need the Page too.
@@ -52,8 +54,8 @@ async function handleEvents(body) {
       const page = await SocialAccount.findOne({ organizationId: ig.organizationId, platform: "Facebook", accountId: ig.pageId }).select("+accessToken");
       if (!page) continue;
       await SocialAccount.updateOne({ _id: ig._id }, { lastWebhookAt: new Date() });
-      for (const event of entry.messaging || []) await onMessage(page, event, { channel: "Instagram", ownId: ig.accountId }).catch((e) => console.error("instagram message:", e));
-      for (const change of entry.changes || []) if (change.field === "comments") await onInstagramComment(ig, change.value || {}).catch((e) => console.error("instagram comment:", e));
+      for (const event of entry.messaging || []) await onMessage(page, event, { channel: "Instagram", ownId: ig.accountId });
+      for (const change of entry.changes || []) if (change.field === "comments") await onInstagramComment(ig, change.value || {});
     }
   }
 }
@@ -140,7 +142,8 @@ async function onMessage(page, event, { channel = "Messenger", ownId = page.acco
   const kind = (a) => (a.payload?.sticker_id || msg?.sticker_id ? "sticker" : a.type);
   const text = msg?.quick_reply?.payload || msg?.text || event.postback?.title || (msg?.attachments?.length ? `[${[...new Set(msg.attachments.map(kind))].join(", ")}]` : "");
   if (!text) return;
-  if (!(await firstTime(`msg:${msg?.mid || `${event.timestamp}:${psid}`}`))) return;
+  const eventKey = `msg:${msg?.mid || `${event.timestamp}:${psid}`}`;
+  if (!(await firstTime(eventKey))) return;
   const images = (msg?.attachments || []).filter((a) => kind(a) === "image" && a.payload?.url).map((a) => a.payload.url); // the AI can look at photos
   const captions = (msg?.attachments || []).map((a) => a.payload?.title || a.title).filter(Boolean); // caption of a shared post / reel
   const audios = (msg?.attachments || []).filter((a) => a.type === "audio" && a.payload?.url).map((a) => a.payload.url); // voice messages: turned into text
@@ -148,7 +151,7 @@ async function onMessage(page, event, { channel = "Messenger", ownId = page.acco
   const shared = (msg?.attachments || []).filter((a) => ["share", "post", "ig_post", "reel", "ig_reel"].includes(a.type))
     .map((a) => ({ type: a.type, id: a.payload?.ig_post_media_id || a.payload?.reel_video_id || a.payload?.id || null, title: a.payload?.title || a.title || "" }));
 
-  await messenger.oneAtATime(`${org}:${psid}`, async () => {
+  const work = () => messenger.oneAtATime(`${org}:${psid}`, async () => {
     let conv = await Conversation.findOne({ organizationId: org, psid });
     if (!conv) conv = new Conversation({ organizationId: org, psid, channel, pageId: page.accountId });
     if (channel !== "Simulator") await fillProfile(page, conv, channel);
@@ -157,6 +160,7 @@ async function onMessage(page, event, { channel = "Messenger", ownId = page.acco
     await agent.handleCustomerMessage(org, conv, text, { images, captions, audios, shared });
     await conv.save();
   });
+  await work().catch(async (e) => { await ProcessedEvent.deleteOne({ _id: eventKey }); throw e; });
 }
 
 async function onFeedChange(page, v) {
@@ -179,3 +183,4 @@ async function onInstagramComment(ig, v) {
 }
 
 module.exports = router;
+module.exports.handleEvents = handleEvents;

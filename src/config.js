@@ -7,12 +7,14 @@ const PORT = Number(env.PORT) || 3000;
 module.exports = {
   PORT,
   DATABASE_URL: env.DATABASE_URL,
+  REDIS_URL: env.REDIS_URL || "",
   // Your network's DNS sometimes can't resolve MongoDB Atlas "mongodb+srv" addresses.
-  // Default: Google DNS. Set DNS_SERVERS=system to use your computer's DNS instead.
+  // Default: Google DNS. Set DNS_SERVERS=system to use your computer's DNS instead (Docker needs "system").
   DNS_SERVERS: env.DNS_SERVERS || "8.8.8.8,8.8.4.4",
 
   // Super Admin: these emails see the Admin menu (comma separated). Example: SUPER_ADMIN_EMAILS=you@gmail.com
   SUPER_ADMIN_EMAILS: String(env.SUPER_ADMIN_EMAILS || "").toLowerCase().split(",").map((e) => e.trim()).filter(Boolean),
+  SEED_ADMIN_PASSWORD: env.SEED_ADMIN_PASSWORD || "",
   // Anyone can create an account only when this is "on". Otherwise the Super Admin creates accounts.
   // (The very first account can always be created, so you can make your own.)
   ALLOW_SIGNUP: env.ALLOW_SIGNUP === "on",
@@ -31,27 +33,38 @@ module.exports = {
   META: {
     APP_ID: env.FB_APP_ID,
     APP_SECRET: env.FB_APP_SECRET,
-    REDIRECT_URI: env.FB_REDIRECT_URI || `http://localhost:${PORT}/auth/facebook/callback`,
+    REDIRECT_URI: env.FB_REDIRECT_URI || `${(env.PUBLIC_BASE_URL || `http://localhost:${env.WEB_PORT || PORT}`).replace(/\/$/, "")}/auth/facebook/callback`,
     CONFIG_ID: env.FB_CONFIG_ID || "",
     GRAPH_VERSION: env.FB_GRAPH_VERSION || "v23.0",
     VERIFY_TOKEN: env.META_WEBHOOK_VERIFY_TOKEN || "",
   },
 
+  // Self-hosted AI only. Models, order and limits live in the model registry (src/ai/registry.js, Super Admin → AI).
+  // There is deliberately no paid API key here: see src/ai/paidProvider.js (SRS 11.7).
   AI: {
-    BASE_URL: (env.AI_BASE_URL || "https://api.groq.com/openai/v1").replace(/\/$/, ""),
-    API_KEY: env.AI_API_KEY || "",
-    MODEL: env.AI_MODEL || "openai/gpt-oss-120b",
-    // A model that looks at photos customers send (product photo, screenshot). Groq has none since July 2026,
-    // so it can use another service, e.g. Google Gemini (free tier):
-    //   AI_VISION_BASE_URL=https://generativelanguage.googleapis.com/v1beta/openai  AI_VISION_API_KEY=<Gemini key>  AI_VISION_MODEL=gemini-3.6-flash
-    // Empty = the AI asks the customer which product it is.
-    VISION_MODEL: /llama-4-scout/.test(env.AI_VISION_MODEL || "") ? "" : env.AI_VISION_MODEL || "",
-    VISION_BASE_URL: (env.AI_VISION_BASE_URL || env.AI_BASE_URL || "https://api.groq.com/openai/v1").replace(/\/$/, ""),
-    VISION_API_KEY: env.AI_VISION_API_KEY || env.AI_API_KEY || "",
-    // Turns customers' voice messages into text (Groq: whisper-large-v3). Empty = the AI asks them to type.
-    VOICE_MODEL: env.AI_VOICE_MODEL ?? (/groq\.com/.test(env.AI_BASE_URL || "https://api.groq.com") ? "whisper-large-v3" : ""),
-    VOICE_LANGUAGE: env.AI_VOICE_LANGUAGE ?? "bn", // most customers speak Bangla; empty = guess the language
+    OLLAMA_URL: (env.OLLAMA_URL || "http://localhost:11434").replace(/\/$/, ""),
+    VLLM_URL: (env.VLLM_URL || "").replace(/\/$/, ""),
+    LLAMACPP_URL: (env.LLAMACPP_URL || "").replace(/\/$/, ""),
+    SERVER_MONTHLY_COST: Number(env.AI_SERVER_MONTHLY_COST) || 0,
+    // SRS AI-BENCH-04 / AC 26: with the gate on, a task uses a model only after its family passed the benchmark;
+    // until then it stays on rules, templates or people. Turn it off only to try things out.
+    BENCHMARK_GATE: env.AI_BENCHMARK_GATE !== "off",
+    VOICE_LANGUAGE: env.AI_VOICE_LANGUAGE ?? "bn",
   },
+
+  S3: { ENDPOINT: env.S3_ENDPOINT || "", ACCESS_KEY: env.S3_ACCESS_KEY || "", SECRET_KEY: env.S3_SECRET_KEY || "", BUCKET: env.S3_BUCKET || "marketingflow-v2" },
+
+  N8N: {
+    WEBHOOK_URL: env.N8N_WEBHOOK_URL || "",
+    HEALTH_URL: env.N8N_HEALTH_URL || "",
+    TRIGGER_SECRET: env.N8N_TRIGGER_SECRET || "", // signs what we send to n8n
+    CALLBACK_SECRET: env.N8N_CALLBACK_SECRET || "", // signs what n8n sends back
+  },
+  // The test gateway and test courier, where no money and no parcel moves. Never on in production.
+  SANDBOX: env.SANDBOX_MODE === "on",
+  PAYMENT_WEBHOOK_SECRET: env.PAYMENT_WEBHOOK_SECRET || "",
+
+  SMTP: { HOST: env.SMTP_HOST || "", PORT: Number(env.SMTP_PORT) || 587, USER: env.SMTP_USER || "", PASS: env.SMTP_PASS || "", FROM: env.SMTP_FROM || "" },
 
   LEGAL: {
     BUSINESS_NAME: env.BUSINESS_NAME || "MarketingFlow AI",

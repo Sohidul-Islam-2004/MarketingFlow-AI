@@ -22,7 +22,7 @@ const { setShopAI } = require("../services/aiSwitch");
 const { forgetSessions } = require("../middleware/auth");
 const { checkAllPages, disconnectPage } = require("./meta");
 
-const PLANS = ["trial", "basic", "pro"];
+const PLANS = ["trial", "basic", "pro", "agency"];
 const validEmail = (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
 
 // "2026-12-31" -> end of that day; "" -> no end date

@@ -74,6 +74,7 @@ async function writeKnowledge(sources, say) {
   for (const [i, s] of sources.entries()) {
     await say(`AI is learning your shop (${i + 1} of ${sources.length}): ${s.title}`);
     const r = await askAI({
+      task: "knowledge.extract",
       system: `You prepare notes for the sales assistant of a Bangladeshi online shop. From the TEXT, write the facts a customer could ask about:
 delivery areas, delivery charge and time, payment methods, return/exchange/refund rules, shop addresses and opening hours, phone/email, what the shop sells and its story, sizes, care, offers.
 RULES: Use ONLY facts that are in the TEXT. Never guess or add anything. Skip menus, buttons, cart/login text and legal boilerplate. Keep numbers, prices and names exactly.
@@ -108,7 +109,7 @@ async function startScan(org, websiteInput) {
   await ShopScan.findOneAndUpdate({ _id: org }, { status: "running", step: "Starting…", error: null, website, sources: [], knowledge: "", deliveryTime: "", returnPolicy: "" }, { upsert: true, new: true, setDefaultsOnInsert: true });
   if (website) await Organization.updateOne({ _id: org }, { website });
   running.add(org);
-  runScan(org, website)
+  require("../lib/tenant").runTenant(org, () => runScan(org, website))
     .catch((e) => ShopScan.updateOne({ _id: org }, { status: "failed", error: e.message || "Something went wrong", step: "" }))
     .finally(() => running.delete(org));
 }

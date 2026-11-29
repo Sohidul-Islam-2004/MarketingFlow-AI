@@ -1,12 +1,12 @@
 // The AI looks at a photo the customer sent (a product photo, a screenshot of a post…) and says what it shows
 // and which of the shop's products it is. It compares the photo with the shop's own product photos (up to 6)
 // and with the product names. The chat AI then answers as if the customer had typed it.
-// Needs a model that can see: AI_VISION_MODEL (+ AI_VISION_BASE_URL / AI_VISION_API_KEY for another service, e.g. Gemini).
-const { AI } = require("../config");
+// Needs a self-hosted model with the "vision" capability in the model registry (Super Admin → AI).
+const gateway = require("../ai/gateway");
 const { askAI } = require("../lib/ai");
 const { Photo } = require("../models");
 
-const visionReady = () => !!(AI.VISION_MODEL && (AI.VISION_API_KEY || /localhost|127\.0\.0\.1/.test(AI.VISION_BASE_URL)));
+const visionReady = () => gateway.ready("vision");
 const MAX_BYTES = 4 * 1024 * 1024; // what the AI providers accept
 const COMPARE = 4; // product photos sent with the customer's photo (more = slower)
 
@@ -29,7 +29,7 @@ async function asDataUrl(url) {
 // -> { text: "black abaya with grey trim", writing: "name, address… written in the photo", productId: "…" | null }
 // Throws with the reason when the photo can't be looked at (shown in the chat for the shop).
 async function describePhoto(url, products = []) {
-  if (!visionReady()) throw new Error("photo AI is not set up (AI_VISION_* in Render)");
+  if (!visionReady()) throw new Error("no photo model is running (Super Admin → AI)");
   const image = await asDataUrl(url);
   if (!image) throw new Error("could not download the photo");
   // the shop's own product photos to compare with
@@ -42,8 +42,7 @@ async function describePhoto(url, products = []) {
   const list = products.slice(0, 150).map((p) => `${p._id} | ${p.name}${p.info?.length ? " | " + p.info.map((i) => i.value).join(", ").slice(0, 80) : ""}`).join("\n");
   const compare = withPhoto.length ? `\n\nIMAGE 1 is the customer's photo. The next images are the shop's own product photos, in this order:\n${withPhoto.map((x, i) => `IMAGE ${i + 2} = ${x.p._id} | ${x.p.name}`).join("\n")}` : "";
   const ask = (extra) => askAI({
-    model: AI.VISION_MODEL, baseUrl: AI.VISION_BASE_URL, apiKey: AI.VISION_API_KEY,
-    temperature: 0.1, maxTokens: 500, images: [image, ...extra.map((x) => x.data)], quick: true, timeoutMs: extra.length ? 25000 : 20000,
+    task: "vision", temperature: 0.1, maxTokens: 500, images: [image, ...extra.map((x) => x.data)], timeoutMs: extra.length ? 60000 : 40000,
     system: `A customer of a Bangladeshi online shop sent a photo in a chat.
 "text": one short English line on what it shows: product type, colour, pattern, or what kind of picture it is (a screenshot of a post, a payment receipt, a note…).
 "writing": copy any written words in the photo exactly, in their own language and script (names, phone numbers, addresses, prices, sizes, transaction ids). Empty if there are none.

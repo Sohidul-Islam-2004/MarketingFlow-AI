@@ -57,10 +57,11 @@ async function draw(root) {
   const toggle = (name, on, title, hint) => `<label class="switch-row"><span><b>${title}</b><small>${hint}</small></span><input type="checkbox" class="switch" name="${name}" ${on ? "checked" : ""}></label>`;
   const advanced = (inner) => `<details class="advanced"><summary>More settings</summary><div class="stack">${inner}</div></details>`;
   const forms = {
-    ai: `${s.ai.ready ? "" : `<div class="note">AI is not set up: add AI_API_KEY to .env and restart the server.</div>`}
+    ai: `${s.ai.ready ? "" : `<div class="note">No self-hosted AI model is running or live yet. Chats go to a person until one is (Super Admin → AI).</div>`}
       <div>${toggle("enabled", s.ai.enabled, "AI answers your customers", "On or off for every chat at once. Works right away.")}
       ${toggle("followUp", s.ai.followUp !== false, "Remind unfinished orders", "One friendly message 3 hours after a customer stopped in the middle of an order")}
-      ${toggle("introOn", s.ai.introOn !== false, "AI says it is an AI", "Once, at the start of every new chat. Customers trust it more, and know how to reach you")}</div>
+      ${toggle("introOn", s.ai.introOn !== false, "AI says it is an AI", "Once, at the start of every new chat. Customers trust it more, and know how to reach you")}
+      ${toggle("viaN8n", !!s.ai.viaN8n, "Answer through the n8n AI Agent", "Simple questions go through the workflow \"MarketingFlow AI V2\" (our own AI Gateway). Orders stay here.")}</div>
       <div><label>That first message <span class="small muted">({shop} = your shop's name, {product} = one of your products)</span></label>
         <textarea name="introText" rows="9">${esc(s.ai.introText || s.ai.defaultIntro)}</textarea></div>
       <div><label>Delivery time (the AI tells customers this)</label><input name="deliveryTime" value="${esc(s.ai.deliveryTime)}" placeholder="Dhaka 1-2 days, outside Dhaka 3-5 days"></div>

@@ -1,143 +1,90 @@
-# MarketingFlow AI v2
+# MarketingFlow AI v4
 
-An AI sales inbox, comment auto-replies, orders, stock and Facebook Page posting for Bangladeshi online shops. The AI learns each shop by reading its Facebook Page and website.
-Built with Node.js, Express, MongoDB and plain HTML/CSS/JS. There is no build step.
+One multi-tenant platform for marketing, sales, commerce and customer operations, built from the Consolidated SRS v4.0.
+Node.js, Express, MongoDB (replica set), Redis + BullMQ, MinIO, Ollama and n8n. The dashboard is plain HTML/CSS/JS without a build step.
 
-## Run it
+- What is done for each SRS requirement, and what is not: [docs/SRS-COVERAGE.md](docs/SRS-COVERAGE.md)
+- Running, backups, incidents, going live: [docs/OPERATIONS.md](docs/OPERATIONS.md)
+- AI benchmark: [docs/BENCHMARK.md](docs/BENCHMARK.md)
+
+## Run it (Docker)
 
 ```bash
-npm install
-cp .env.example .env     # then fill in the values
-npm start                # or: npm run dev  (restarts when you save a file)
+node scripts/make-env.js                                   # .env with fresh secrets (once)
+docker compose -p marketingflow-ai-v2 up -d --build        # http://localhost:3100
 ```
 
-Open http://localhost:3000 and create an account.
+Log in with `SUPER_ADMIN_EMAILS` and `SEED_ADMIN_PASSWORD` from `.env`, then turn on two-step login (Workspace → Security).
+The first start downloads the AI models (about 5 GB, container `mf2-ollama-models`). No NVIDIA GPU: remove the `deploy` block of `ollama` in `docker-compose.yml`.
 
-**The first account** takes over the old workspace (`DEFAULT_TENANT`, normally `org_123`), so the products, orders and chats from the old version are kept. Old data is upgraded automatically on start (see `src/db.js`).
+| Container | What | Address |
+|---|---|---|
+| mf2-web | dashboard + API (`/api/v1`, docs at `/api/docs`) | http://localhost:3100 |
+| mf2-worker | queues and timers | private |
+| mf2-mongo, mf2-redis, mf2-minio | data, queues + cache, files | private |
+| mf2-ollama | self-hosted AI models | private (AI network) |
+
+The stack uses its own ports, so the older `marketingflow-ai` stack can run next to it.
+
+### n8n
+
+The workflow **MarketingFlow AI V2** runs in the n8n at http://localhost:5678.
+
+```bash
+npm run n8n:build      # n8n/MarketingFlow-AI-V2.json from src/data/workflows.js (no secrets inside)
+node scripts/build-n8n.js --credentials | docker exec -i marketingflow-n8n sh -c 'umask 077; cat > /tmp/c.json; n8n import:credentials --input=/tmp/c.json --projectId=<project>; : > /tmp/c.json'
+docker exec -i marketingflow-n8n sh -c 'cat > /tmp/w.json; n8n import:workflow --input=/tmp/w.json --projectId=<project>; n8n publish:workflow --id=MfAiV2Workflow01' < n8n/MarketingFlow-AI-V2.json
+```
+
+No key has to be typed in n8n: its four credentials are made from `.env`. A dedicated n8n in queue mode: `--profile n8n` (port 5679).
+
+## Tests
+
+```bash
+npm test              # lint, paid-AI guard, unit tests
+npm run test:e2e      # live: 28 flows, tenant isolation over every read address (needs SANDBOX_MODE=on, ALLOW_SIGNUP=on)
+npm run test:n8n      # live: HMAC, all 36 workflows, AI lanes
+npm run test:resilience   # live: stops the AI server for a moment; cache isolation, model switching, no credits for failures
+```
 
 ## Where things are
 
 ```
-server.js                 start here: connects routes and starts the server
-src/
-  config.js               every .env value, in one place
-  db.js                   MongoDB connection + upgrade of old data
-  jobs.js                 background jobs (publish posts, send comment replies, close old chats)
-  models/                 one file per MongoDB collection
-  lib/
-    errors.js             fail(400, "message") and handle() for routes
-    utils.js              small helpers (phone numbers, taka, Dhaka dates)
-    crypto.js             token encryption + password hashing
-    graph.js              Facebook Graph API client
-    ai.js                 askAI(): calls Groq / any OpenAI-compatible API, returns JSON
-    places.js             64 districts, Dhaka areas, delivery-zone matching
-    notify.js             bell notifications
-    web.js                safe reading of public web pages (text, links, product data)
-  middleware/auth.js      login cookie -> req.user, req.org
-  services/               the business rules
-    orders.js             create order, prices, status flow
-    stock.js              reserve / release / ship / return stock
-    learn.js              AI Training: reads the Facebook Page + website, writes shop knowledge, finds products
-    agent.js              AI sales agent (Messenger)
-    messenger.js          sending messages, 24-hour window
-    comments.js           comment engine
-    publisher.js          publishing to the Facebook Page
-    metrics.js            Overview numbers
-  routes/                 the /api URLs (one file per page)
-public/
-  index.html              the page shell
-  manifest.webmanifest    phone: "Add to Home screen" opens it like an app (icons/ has the app icons)
-  css/app.css             all styles (computer + the parts both use)
-  css/phone.css           the phone look (loaded only on screens up to 800px)
-  js/app.js               login, menu, page switching (computer: side menu, phone: bottom bar)
-  js/ui.js                helpers: esc, table, chips, moreMenu, openModal, toast, onAction
-  js/api.js               get/post/put/del to the server
-  js/shared.js            product picker used by Orders and Inbox
-  js/postEditor.js        post editor used by Posts and Calendar
-  js/pages/*.js           one file per page
-  js/mobile/*.js          the phone's own screens: Home, Orders, Products, More (+ kit.js: list rows, switch, "+" button)
+server.js / worker.js     web + API / background jobs
+src/lib/tenant.js         tenant isolation: every query is scoped, unscoped queries are refused
+src/ai/                   AI Gateway: registry, prompts, cache, credits, validation, benchmark; paidProvider.js = the only paid door
+src/platform/             permissions, MFA, audit, queue, storage, events, approvals, notifications
+src/services/             business rules (orders, stock, payments, couriers, returns, risk, crm, leads, knowledge, support,
+                          agent, comments, studio, creative, ads, experiments, reports, social, governance…)
+src/routes/               URLs; internal.js = what n8n may call
+src/data/                 taxonomy + field templates, workflows, benchmark requests
+src/models/domains/       the collections of the bigger modules
+public/js/kit.js          lists, forms, tabs for the pages in public/js/pages/
 ```
 
-**To fix something on a page**, open `public/js/pages/<page>.js` for the screen and `src/routes/<page>.js` for its API.
-On a phone, Home, Orders and Products come from `public/js/mobile/` instead; every other page is shared.
-The rules (prices, stock, statuses) are in `src/services/`.
+**A new API path** must be in `POLICY` (`src/platform/permissions.js`), otherwise only the owner may use it.
+**A new workflow**: add it to `src/data/workflows.js`, its steps to `src/services/workflowSteps.js`, then `npm run n8n:build`.
 
-### How a page file works
-```js
-export async function render(root, params) {
-  onAction(root, { save: async (el) => { ... } });  // buttons with data-action="save"
-  await draw(root);                                  // draw() fills root.innerHTML and can run again
-}
-```
+## Main rules in the code
 
-## How the main flows work
-
-**Order statuses**: `pending → confirmed → packed → shipped → delivered`. Any order can go to `cancelled` before it ships; `shipped` / `delivered` can go to `returned`.
-
-**Stock**: each size/colour has `onHand` (in the shop), `reserved` (held by open orders) and `available` (= onHand − reserved).
-- A new order reserves stock.
-- Cancelling the order releases it.
-- Shipping removes it from `onHand`.
-- A return puts it back (if you tick "put back in stock").
-
-Every change is saved in StockMovement ("History" on the Inventory page).
-
-**AI chat** (`src/services/agent.js`):
-1. A customer message comes in.
-2. The AI answers using only your products and the "Shop knowledge" text, and fills the order draft.
-3. When the draft is complete, the bot sends a summary with Confirm / Change buttons.
-4. "Confirm" creates the order. The AI never calculates prices and never gives discounts.
-5. Photos: products can have one photo (Products → Edit). The AI sends it when a customer asks ("ছবি দেন"), and the shop
-   can send product photos or a photo from the phone with 📷 in Chats (`src/services/photos.js`, served at `/photos/<id>`).
-   Sending photos needs `PUBLIC_BASE_URL` (Facebook downloads them from your site).
-6. Voice messages are turned into text with the AI service's speech model (`src/lib/voice.js`), then answered like typed ones.
-
-**Alerts on phones / computers** (`src/services/push.js`, `public/sw.js`, `public/js/alerts.js`): every bell notification
-(new AI order, chat needs a person, complaint, failed post) also goes to the devices that pressed "Turn on alerts"
-(bell → Turn on alerts, or More on a phone). iPhone: add MarketingFlow to the Home Screen first.
-
-**Comments** (`src/services/comments.js`):
-- Each comment gets a category: price, stock, size, delivery, order, complaint, praise, spam or other.
-- Buying questions get one private Messenger message and a public reply. The public reply is a template filled with your real price and is sent after a delay.
-- Complaints and comments the engine doesn't understand wait for you.
+- **Stock**: pending = reserved for a limited time; confirmed (or paid / shipped, Setup → Policies) = deducted; a return waits in quarantine until it is inspected. Reserve, deduct and release are transactions (`services/stock.js`).
+- **Money**: whole poisha inside (`lib/money.js`). Paid = verified by the gateway or by a person who saw the bank. Refunds need approval, big ones a two-step code.
+- **AI**: rules → cache → self-hosted model → validation (schema, language, amounts, claims) → template or person. Prices and stock come from the database. Credits are taken only for success.
+- **Benchmark gate** (`AI_BENCHMARK_GATE=on`): a module uses a model only after its family passed. Off = test only.
+- **Paid AI**: no keys in `.env`. A Super Admin with a fresh code gives a capped, expiring authorisation. `npm run check:paid-ai` fails the build otherwise.
+- **n8n** orders steps; the backend owns tokens, guardrails and every outside call. n8n down: the same steps run in the worker.
+- **Approvals**: ad activation and live changes always; posts, refunds and high-value orders by policy.
 
 ## Meta app checklist
-1. **Facebook Login → Valid OAuth Redirect URIs:** add `https://YOUR-DOMAIN/auth/facebook/callback`. It must be the same as `FB_REDIRECT_URI`.
-2. **Webhooks:** nothing to do by hand. When the server starts it registers `PUBLIC_BASE_URL/webhooks/meta` with Meta (`src/services/webhookSetup.js`). The terminal must show `✅ Webhook registered`. This needs `PUBLIC_BASE_URL` (https) and `META_WEBHOOK_VERIFY_TOKEN` in `.env`.
-3. **App mode Live:** Meta does not send real messages in Development mode.
-4. **Connect Facebook:** in the app, open Facebook Page and press Connect Facebook. Webhooks are switched on for each Page automatically. "Messages & comments" must show **On**.
 
-## What v2 removed (to keep the code small)
-- Removed modules: Brands, Strategy, Creative Studio, Meta Ads, Ads Optimizer, Budget, A/B tests, Reports, Competitors, Leads/CRM, Subscription plans, Courier API booking, teams and roles, approval workflow, n8n routes.
-- Courier booking is replaced by typing the courier and tracking number when you ship.
-- One login per business. Every account is the owner of its own shop.
+1. Facebook Login → Valid OAuth Redirect URIs: `https://YOUR-DOMAIN/auth/facebook/callback`.
+2. `.env`: `PUBLIC_BASE_URL` (https), `FB_APP_ID`, `FB_APP_SECRET`, `META_WEBHOOK_VERIFY_TOKEN`. The webhook `PUBLIC_BASE_URL/webhooks/meta` is registered by itself on start.
+3. Connect → Facebook, Instagram, Ads, Lead Ads, Insights are separate buttons: each asks only for its own permissions.
+4. Other businesses' accounts need Business Verification and App Review. A shop can also use its own Meta app (Setup → Connections).
+5. WhatsApp: Setup → Health → Connect WhatsApp (phone number id + System User token); webhook field `messages` of the WhatsApp Business Account.
+6. Deletion and deauthorise callbacks: `/api/meta/data-deletion`, `/api/meta/deauthorize`.
 
-## AI Training (the AI learns the shop by itself)
-1. The seller connects the Facebook Page and writes the website address on the **AI Training** page.
-2. `src/services/learn.js` reads the Page (About, contact, last 50 posts) and the website (home, delivery/return/about pages, product pages). `src/lib/web.js` does the page reading and blocks private addresses.
-3. The AI writes the **shop knowledge** ("## Delivery" + facts) and a **product list** with prices. Product pages that carry schema.org data need no AI.
-4. The seller checks and edits everything, then saves. Knowledge goes to `organization.ai.knowledge`, ticked products go to Inventory.
-5. When a customer writes, `relevantKnowledge()` in `src/services/agent.js` sends the AI only the sections that match the question.
+## Coming from v2.3
 
-Limits: 8 info pages, 6 list pages, 40 product pages and 48 posts per run (`LIMITS` in `learn.js`). Websites that only show content with JavaScript can't be read.
-
-## Removed in v2.3
-Instagram, WhatsApp and Fraud Shield. Old `on_hold` orders become `pending` when the server starts.
-
-## Super Admin (you)
-Put your email in `.env`: `SUPER_ADMIN_EMAILS=you@gmail.com`. That account gets two extra menu items:
-- **Customers** (`public/js/pages/admin-customers.js`, `src/routes/admin.js`): create a shop + owner, get a "set your password" link to send on WhatsApp, set plan and paid-until date, suspend / activate, new password link, delete.
-- **All Pages** (`public/js/pages/admin-pages.js`): every connected Page, which ones need a reconnect, which have been quiet for 7 days, chats per Page, AI on/off, disconnect. Tokens are checked by themselves every 6 hours (`src/jobs.js`).
-
-Rules (`src/services/account.js`):
-- `ALLOW_SIGNUP=off` (default): only the very first account can sign up by itself. After that you create accounts.
-- A **suspended** shop can't log in. A shop whose **paid-until date** has passed can log in but only sees "Your plan has ended". In both cases the AI and comment auto-replies stop. Their data stays.
-- Forgot password: the owner contacts you (`SUPPORT_CONTACT`), you press **Password link** and send it. No email service is needed.
-
-## Each shop's own Meta app (optional)
-On **Facebook Page** a shop can paste the App ID and App Secret of its own Meta app (`src/services/metaApp.js`).
-- The shop is Admin of that app, so it connects its own Page without being your Tester and without App Review.
-- The secret is stored encrypted and never sent back to the browser.
-- On save, MarketingFlow checks the ID + secret with Meta and registers `PUBLIC_BASE_URL/webhooks/meta` on that app (needs `META_WEBHOOK_VERIFY_TOKEN` and an https `PUBLIC_BASE_URL`).
-- Webhooks from every app arrive at the same URL. `routes/webhooks.js` accepts a message if it is signed by the shared app or by any shop's app.
-- No own app saved → the shared app from `.env` is used, like before. Changing or removing the app is only allowed after the Page is disconnected.
+- Data is upgraded once on the first start (`src/db.js`). `AI_API_KEY` / `AI_BASE_URL` (Groq, Gemini) are ignored: the SRS forbids paid AI by default.
+- `stock` is deducted on confirmation now (Setup → Policies to change). Returned parcels are inspected before they are sellable.

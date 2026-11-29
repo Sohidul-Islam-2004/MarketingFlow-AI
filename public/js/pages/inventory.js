@@ -342,7 +342,7 @@ export function adjustForm(p, refresh) {
 
 async function showHistory(p) {
   const rows = await get(`/api/products/${p._id}/history`);
-  const reason = { order_reserve: "Order placed (reserved)", order_release: "Order cancelled", order_ship: "Shipped", return: "Returned", restock: "New stock", damage: "Damaged / lost", correction: "Correction", initial: "Starting stock" };
+  const reason = { order_reserve: "Order placed (reserved)", order_release: "Order cancelled", order_ship: "Shipped", order_deduct: "Order confirmed", order_restore: "Cancelled after confirming", return_received: "Return received (not sellable yet)", return_inspected: "Return inspected", return_resellable: "Return put back on the shelf", return_damaged: "Return: damaged", return_repair: "Return: repair", return_supplierReturn: "Return: to the supplier", transfer_out: "Transfer out", transfer_in: "Transfer in", count: "Counted", return: "Returned", restock: "New stock", damage: "Damaged / lost", correction: "Correction", initial: "Starting stock" };
   const signed = (n) => (n ? (n > 0 ? "+" : "") + n : "");
   openModal({
     title: `Stock history · ${p.name}`, wide: true, buttons: [],

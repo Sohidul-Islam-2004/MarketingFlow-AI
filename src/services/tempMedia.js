@@ -31,9 +31,9 @@ async function sweepOldMedia() {
   lastSweep = Date.now();
   const old = await MediaAsset.find({ createdAt: { $lt: new Date(Date.now() - 24 * 3600e3) } }).select("organizationId file").lean();
   for (const m of old) {
-    if (await ContentItem.exists({ mediaIds: m._id, status: { $in: ["Publishing", "Scheduled"] } })) continue;
+    if (await ContentItem.exists({ organizationId: m.organizationId, mediaIds: m._id, status: { $in: ["Publishing", "Scheduled", "Needs Review", "Approved"] } })) continue;
     if (m.file) await fs.promises.unlink(path.join(UPLOAD_DIR, m.file)).catch(() => {});
-    await MediaAsset.deleteOne({ _id: m._id });
+    await MediaAsset.deleteOne({ _id: m._id, organizationId: m.organizationId });
   }
 }
 

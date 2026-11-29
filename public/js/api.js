@@ -1,6 +1,6 @@
 // Talking to the server. Every function throws an Error with the server's message if something fails.
 
-export async function api(url, { method = "GET", body } = {}) {
+async function send(url, { method = "GET", body } = {}) {
   const res = await fetch(url, {
     method,
     credentials: "same-origin",
@@ -8,7 +8,23 @@ export async function api(url, { method = "GET", body } = {}) {
     body: body !== undefined ? JSON.stringify(body) : undefined,
   }).catch(() => { throw new Error("Can't reach the server. Check your internet and try again."); });
   const data = await res.json().catch(() => ({}));
-  if (res.status === 401 && data.code === "LOGIN_REQUIRED") window.dispatchEvent(new Event("logged-out"));
+  return { res, data };
+}
+
+// Sensitive actions (refunds, roles, paid AI): the server asks for a code, then the same request is sent again
+let askCode = null;
+export const onMfa = (fn) => { askCode = fn; };
+
+export async function api(url, options = {}) {
+  let { res, data } = await send(url, options);
+  if (res.status === 403 && data.code === "MFA_REAUTH" && askCode) {
+    const code = await askCode();
+    if (!code) throw new Error("Cancelled");
+    const proof = await send("/api/auth/mfa", { method: "POST", body: { code } });
+    if (!proof.res.ok) throw new Error(proof.data.error || "Wrong code");
+    ({ res, data } = await send(url, options));
+  }
+  if (res.status === 401 && ["LOGIN_REQUIRED", "MFA_REQUIRED"].includes(data.code) && !url.startsWith("/api/auth/")) window.dispatchEvent(new Event("logged-out"));
   if (res.status === 403 && data.code === "ACCOUNT_BLOCKED") location.reload(); // suspended or plan ended: show that screen
   if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { code: data.code });
   return data;

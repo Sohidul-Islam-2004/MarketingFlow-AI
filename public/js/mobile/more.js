@@ -4,6 +4,7 @@ import { esc, onAction, confirmBox } from "../ui.js";
 import { session } from "../app.js";
 import { row, leadIcon, title } from "./kit.js";
 import { drawAlertsBox } from "../alerts.js";
+import { t } from "../i18n.js";
 
 export async function render(root) {
   onAction(root, {
@@ -27,8 +28,25 @@ export async function render(root) {
       ${link("#comments", "comments", "blue", "Comments", "Replies to your post comments")}
     </div>
 
+    ${title(t("Marketing"))}
+    <div class="m-list">
+      ${[["studio", "sparkle", "Studio"], ["library", "camera", "Library"], ["brand", "tag", "Brand"], ["ads", "overview", "Ads"], ["analytics", "overview", "Analytics"]].map(([p, i, l]) => link(`#${p}`, i, "accent", t(l))).join("")}
+    </div>
+    ${title(t("Operations"))}
+    <div class="m-list">
+      ${[["approvals", "check", "Approvals"], ["crm", "user", "CRM"], ["support", "chats", "Support"], ["stock", "box", "Inventory"], ["catalogue", "tag", "Catalogue"], ["fulfilment", "box", "Fulfilment"], ["returns", "back", "Returns"], ["payments", "orders", "Payments"], ["risk", "fraud", "Risk"]].map(([p, i, l]) => link(`#${p}`, i, "green", t(l))).join("")}
+    </div>
+    ${title(t("Workspace"))}
+    <div class="m-list">
+      ${[["security", "settings", "Security"], ["team", "user", "Team"], ["automation", "sparkle", "Automation"], ["billing", "orders", "Billing"], ["agency", "admin-customers", "Agency"], ["audit", "orders", "Audit"]].map(([p, i, l]) => link(`#${p}`, i, "grey", t(l))).join("")}
+    </div>
+
     ${title("Setup")}
     <div class="m-list">
+      ${link("#onboarding", "check", "accent", t("Start"))}
+      ${link("#knowledge", "train", "purple", t("Knowledge"))}
+      ${link("#health", "accounts", "blue", t("Connections"), "Health and permissions")}
+      ${link("#policies", "settings", "grey", t("Policies"))}
       ${link("#accounts", "accounts", "blue", "Connections", "Facebook Page, Instagram and your website")}
       ${link("#train", "train", "purple", "AI Training", "Teach the AI what it didn't know")}
       ${link("#settings", "settings", "grey", "Settings", "AI, delivery fees, business, password")}
@@ -36,7 +54,10 @@ export async function render(root) {
 
     ${me.user.isAdmin ? `${title("Super Admin")}<div class="m-list">
       ${link("#admin-customers", "admin-customers", "grey", "Shops")}
-      ${link("#admin-pages", "admin-pages", "grey", "All Pages")}</div>` : ""}
+      ${link("#admin-pages", "admin-pages", "grey", "All Pages")}
+      ${link("#admin-types", "tag", "grey", "Business types")}
+      ${link("#admin-ai", "sparkle", "grey", "AI")}
+      ${link("#admin-platform", "settings", "grey", "Platform")}</div>` : ""}
 
     <div class="m-list mt">${row({ action: "logout", lead: leadIcon("logout", "red"), title: "Log out", chevron: false, cls: "danger" })}</div>
     <p class="m-foot">MarketingFlow AI</p>

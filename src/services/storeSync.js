@@ -4,7 +4,7 @@
 //   orders:   when an order is confirmed it is created on the website too (failed ones are tried again later).
 // Stock: the website's number is what can still be sold. Units held by open orders here (reserved) are added
 // on top of it, so  available = website stock  stays true.
-const { StoreLink, Product, Order } = require("../models");
+const { StoreLink, Product, Order , StockDiscrepancy, StockLevel } = require("../models");
 const { encrypt, decrypt } = require("../lib/crypto");
 const { fail } = require("../lib/errors");
 const woocommerce = require("./stores/woocommerce");
@@ -112,6 +112,25 @@ function mergeVariants(product, items, counted) {
   return out;
 }
 
+// The website and we don't agree on the stock: an alert for the shop (SRS 9.8 rule 6). The website's number is used.
+async function noteDifferences(org, product, variants, counted) {
+  if (!counted) return;
+  for (const v of variants) {
+    const was = (product.variants || []).find((x) => String(x._id) === String(v._id));
+    if (!was || was.available === v.available) continue;
+    await StockDiscrepancy.findOneAndUpdate({ organizationId: org, variantId: String(was._id), status: "open" }, { productId: product._id, label: `${product.name} ${was.name}`, source: "website", ours: was.available, theirs: v.available }, { upsert: true });
+  }
+}
+// After the totals changed from outside: the default location takes the difference
+async function alignLevels(org, product) {
+  for (const v of product.variants) {
+    const rows = await StockLevel.find({ organizationId: org, variantId: String(v._id) }).lean();
+    if (!rows.length) continue;
+    const diff = v.onHand - rows.reduce((n, l) => n + l.onHand, 0);
+    if (diff) await StockLevel.updateOne({ _id: rows[0]._id, organizationId: org }, { $inc: { onHand: diff } });
+  }
+}
+
 async function syncProducts(org) {
   const doc = await StoreLink.findOne({ organizationId: org });
   if (!doc) throw fail(400, "No website connected");
@@ -142,7 +161,7 @@ async function syncProducts(org) {
       imageUrl: p?.imageUrl?.startsWith("/photos/") ? p.imageUrl : it.imageUrl || p?.imageUrl || "", // a photo uploaded here wins
       category: it.category || p?.category || "General",
     };
-    if (p) { Object.assign(p, fields); p.markModified?.("variants"); await p.save(); updated++; }
+    if (p) { await noteDifferences(org, p, variants, counted); Object.assign(p, fields); p.markModified?.("variants"); await p.save(); await alignLevels(org, p); updated++; }
     else { await Product.create({ organizationId: org, ...fields }); added++; }
   }
   const live = new Set(items.map((i) => i.id));
@@ -175,11 +194,11 @@ async function pushOrder(org, order) {
     await keepToken(doc, link);
     const missing = order.items.length - lines.length;
     const note = `🌐 sent to ${NAMES[doc.platform]} as #${id}${missing ? ` (${missing} item${missing > 1 ? "s" : ""} not on the website)` : ""}`;
-    await Order.updateOne({ _id: order._id }, { $set: { storeOrderId: id }, $push: { history: { status: order.status, by: "system", note, at: new Date() } } });
+    await Order.updateOne({ _id: order._id, organizationId: org }, { $set: { storeOrderId: id }, $push: { history: { status: order.status, by: "system", note, at: new Date() } } });
     return note;
   } catch (e) {
     const first = !order.storeTries;
-    await Order.updateOne({ _id: order._id }, { $inc: { storeTries: 1 }, ...(first ? { $push: { history: { status: order.status, by: "system", note: `🌐 not sent to ${NAMES[doc.platform]} yet: ${e.message} (tried again later)`, at: new Date() } } } : {}) });
+    await Order.updateOne({ _id: order._id, organizationId: org }, { $inc: { storeTries: 1 }, ...(first ? { $push: { history: { status: order.status, by: "system", note: `🌐 not sent to ${NAMES[doc.platform]} yet: ${e.message} (tried again later)`, at: new Date() } } } : {}) });
     return null;
   }
 }
@@ -188,7 +207,7 @@ async function pushOrder(org, order) {
 async function syncAll() {
   for (const doc of await StoreLink.find({})) {
     await syncProducts(doc.organizationId).catch((e) => console.warn(`website sync (${doc.organizationId}):`, e.message));
-    const waiting = await Order.find({ organizationId: doc.organizationId, storeOrderId: null, storeTries: { $lt: 5 }, status: { $in: ["confirmed", "packed"] }, createdAt: { $gt: new Date(Date.now() - 7 * 24 * 3600e3) } });
+    const waiting = await Order.find({ organizationId: doc.organizationId, storeOrderId: null, storeTries: { $lt: 5 }, status: { $in: ["confirmed", "processing", "packed"] }, createdAt: { $gt: new Date(Date.now() - 7 * 24 * 3600e3) } });
     for (const o of waiting) await pushOrder(doc.organizationId, o);
   }
 }

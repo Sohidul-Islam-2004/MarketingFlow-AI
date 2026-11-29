@@ -14,6 +14,13 @@ const socialAccountSchema = new Schema(
     accessToken: { type: String, required: true, select: false },
     status: { type: String, default: "active" }, // active | needs_reconnect
     statusNote: { type: String, default: null },
+    category: { type: String, default: "" },
+    connectedBy: { type: String, default: "" },
+    scopes: { type: [String], default: [] },
+    capabilities: { type: Schema.Types.Mixed, default: {} }, // { publishing, comments, messaging, insights, ads, leads }: checked one by one
+    health: { type: String, default: "Connected" }, // Connected | Action Required | Token Expired | Permission Missing | Restricted | Rate Limited | Provider Error | Disconnected
+    lastSyncAt: { type: Date, default: null },
+    lastError: { type: String, default: "" },
     webhooksOn: { type: Boolean, default: false }, // Page subscribed to messages + comments
     lastWebhookAt: { type: Date, default: null },
   },
