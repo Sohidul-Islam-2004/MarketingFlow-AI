@@ -58,7 +58,7 @@ router.get("/terms", (_req, res) => res.send(page("Terms of Service", `
 <h2>7. Termination</h2><p>You can stop using the service at any time. We may suspend accounts that break these terms.</p>
 <h2>8. Contact</h2><p><a href="mailto:${L.SUPPORT_EMAIL}">${L.SUPPORT_EMAIL}</a> · ${L.BUSINESS_ADDRESS}</p>`)));
 
-router.get("/data-deletion", async (req, res) => {
+router.get("/data-deletion", handle(async (req, res) => {
   let status = "";
   if (req.query.code) {
     const found = await ProcessedEvent.exists({ _id: `deletion:${String(req.query.code).slice(0, 40)}` }).catch(() => null);
@@ -73,7 +73,7 @@ router.get("/data-deletion", async (req, res) => {
 <li>Or email <a href="mailto:${esc(L.SUPPORT_EMAIL)}">${esc(L.SUPPORT_EMAIL)}</a> with the subject "Delete my data".</li></ol>
 <h2>Customers who messaged a business</h2>
 <p>Email <a href="mailto:${esc(L.SUPPORT_EMAIL)}">${esc(L.SUPPORT_EMAIL)}</a> with the business name and the Facebook/Instagram name you used. We delete your conversation and personal order details (except records the business must keep by law) within 30 days.</p>`));
-});
+}));
 
 // Meta sends a "signed_request" signed with the app secret
 // (the shared app's secret or one of the shops' own apps)
@@ -88,11 +88,11 @@ async function readSignedRequest(signed) {
     return got.length === expected.length && crypto.timingSafeEqual(got, expected);
   });
   if (!ok) return null;
-  return JSON.parse(decode(payload).toString("utf8"));
+  try { return JSON.parse(decode(payload).toString("utf8")); } catch { return null; }
 }
 
 // App Dashboard → Settings → Basic → "Data deletion request URL" = https://YOUR-DOMAIN/api/meta/data-deletion
-router.post("/api/meta/data-deletion", express.urlencoded({ extended: false }), async (req, res) => {
+router.post("/api/meta/data-deletion", express.urlencoded({ extended: false }), handle(async (req, res) => {
   const data = await readSignedRequest(req.body?.signed_request);
   if (!data) return res.status(400).json({ error: "Invalid signed_request" });
   const code = crypto.randomBytes(8).toString("hex");
@@ -100,15 +100,15 @@ router.post("/api/meta/data-deletion", express.urlencoded({ extended: false }), 
   await require("../services/governance").metaDeletion(data.user_id, code);
   console.log(`🗑️  Meta data deletion request for app user ${data.user_id}, code ${code}. Delete their data within 30 days.`);
   res.json({ url: `${PUBLIC_BASE_URL}/data-deletion?code=${code}`, confirmation_code: code });
-});
+}));
 
 // App Dashboard → Facebook Login → "Deauthorize callback URL" = https://YOUR-DOMAIN/api/meta/deauthorize
-router.post("/api/meta/deauthorize", express.urlencoded({ extended: false }), async (req, res) => {
+router.post("/api/meta/deauthorize", express.urlencoded({ extended: false }), handle(async (req, res) => {
   const data = await readSignedRequest(req.body?.signed_request);
   if (!data) return res.sendStatus(400);
   await require("../services/governance").metaDeauthorise(data.user_id);
   console.log("Meta: a user removed the app:", data.user_id);
   res.sendStatus(200);
-});
+}));
 
 module.exports = router;

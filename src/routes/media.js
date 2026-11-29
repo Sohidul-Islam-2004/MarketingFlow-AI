@@ -11,20 +11,19 @@ const { removeMedia } = require("../services/tempMedia");
 const UPLOAD_DIR = path.join(__dirname, "..", "..", "uploads");
 fs.mkdirSync(UPLOAD_DIR, { recursive: true });
 
+const EXT = { "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp", "image/gif": ".gif", "image/heic": ".heic", "video/mp4": ".mp4", "video/quicktime": ".mov", "video/webm": ".webm", "video/3gpp": ".3gp", "video/x-matroska": ".mkv" };
 const upload = multer({
   storage: multer.diskStorage({
     destination: UPLOAD_DIR,
-    filename: (_req, file, cb) => {
-      const ext = (path.extname(file.originalname) || (file.mimetype.startsWith("video") ? ".mp4" : ".jpg")).toLowerCase().replace(/[^.a-z0-9]/g, "");
-      cb(null, `${Date.now()}-${crypto.randomBytes(5).toString("hex")}${ext}`);
-    },
+    // the ending comes from the type, never from the name: "x.html" sent as a picture must not become a web page
+    filename: (_req, file, cb) => cb(null, `${Date.now()}-${crypto.randomBytes(5).toString("hex")}${EXT[file.mimetype]}`),
   }),
   limits: { fileSize: 200 * 1024 * 1024 },
-  fileFilter: (_req, file, cb) => cb(null, /^(image|video)\//.test(file.mimetype)),
+  fileFilter: (_req, file, cb) => cb(null, !!EXT[file.mimetype]),
 });
 
 router.post("/", upload.array("files", 10), handle(async (req, res) => {
-  if (!req.files?.length) throw fail(400, "Choose a photo or video");
+  if (!req.files?.length) throw fail(400, "Choose a photo (JPG, PNG, WebP, GIF) or a video (MP4, MOV, WebM)");
   const saved = [];
   for (const f of req.files) {
     saved.push(await MediaAsset.create({

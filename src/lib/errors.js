@@ -7,9 +7,11 @@ const handle = (fn) => async (req, res, next) => {
   try {
     await fn(req, res, next);
   } catch (err) {
+    if (res.headersSent) { console.error(`${req.method} ${req.originalUrl}:`, err); return res.end(); }
     if (err.status) return res.status(err.status).json({ error: err.message, ...(typeof err.code === "string" ? { code: err.code } : {}) });
     if (err.code === 11000) return res.status(409).json({ error: "This already exists" });
     if (err.name === "ValidationError") return res.status(400).json({ error: err.message });
+    if (err.name === "CastError") return res.status(400).json({ error: `"${err.path}" has a wrong value` }); // a letter in a number, a broken date…
     console.error(`${req.method} ${req.originalUrl}:`, err);
     res.status(500).json({ error: "Something went wrong on the server" });
   }

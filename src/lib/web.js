@@ -10,21 +10,23 @@ const { fail } = require("./errors");
 const MAX_BYTES = 1.5e6;
 
 // Never let a user make our server read its own network (localhost, 10.x, 192.168.x, cloud metadata...)
+// Addresses are compared as numbers, so other spellings (::ffff:7f00:1 = 127.0.0.1) don't get through.
+const blocked = new net.BlockList();
+for (const [a, n] of [["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12], ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 3]]) blocked.addSubnet(a, n, "ipv4");
+for (const [a, n] of [["::", 96], ["64:ff9b::", 96], ["2002::", 16], ["fc00::", 7], ["fe80::", 9], ["ff00::", 8]]) blocked.addSubnet(a, n, "ipv6");
 function isPrivate(ip) {
-  if (net.isIPv6(ip)) {
-    const v = ip.toLowerCase();
-    if (v.startsWith("::ffff:")) return isPrivate(v.slice(7));
-    return v === "::1" || v === "::" || v.startsWith("fc") || v.startsWith("fd") || v.startsWith("fe80");
-  }
-  const [a, b] = ip.split(".").map(Number);
-  return a === 0 || a === 10 || a === 127 || (a === 100 && b >= 64 && b <= 127) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a >= 224;
+  if (net.isIPv4(ip)) return blocked.check(ip, "ipv4");
+  if (!net.isIPv6(ip)) return true;
+  const hex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/i.exec(ip), dotted = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (hex) { const [h, l] = [parseInt(hex[1], 16), parseInt(hex[2], 16)]; return isPrivate([h >> 8, h & 255, l >> 8, l & 255].join(".")); }
+  return dotted ? isPrivate(dotted[1]) : blocked.check(ip, "ipv6");
 }
 
-async function checkAddress(url) {
+async function checkAddress(url, { anyPort = false } = {}) {
   const u = new URL(url);
   if (!["http:", "https:"].includes(u.protocol)) throw fail(400, "Only http and https websites can be read");
   if (process.env.ALLOW_LOCAL_WEBSITES === "1") return; // automated tests only
-  if (u.port && !["80", "443"].includes(u.port)) throw fail(400, "This website address is not allowed");
+  if (!anyPort && u.port && !["80", "443"].includes(u.port)) throw fail(400, "This website address is not allowed");
   const host = u.hostname.replace(/^\[|\]$/g, "");
   const ips = net.isIP(host) ? [host] : (await dns.lookup(host, { all: true }).catch(() => [])).map((x) => x.address);
   if (!ips.length) throw fail(400, `Website not found: ${u.hostname}`);
@@ -116,4 +118,19 @@ function metaOf(html) {
   };
 }
 
-module.exports = { fetchPage, textOf, linksOf, metaOf };
+// fetch() to an address a shop typed (its own website): never into our own network, redirects are checked too
+async function safeFetch(url, options = {}) {
+  let current = String(url);
+  for (let hop = 0; hop < 4; hop++) {
+    await checkAddress(current, { anyPort: true });
+    const res = await fetch(current, { ...options, redirect: "manual" });
+    if (!(res.status >= 300 && res.status < 400 && res.headers.get("location"))) return res;
+    const next = new URL(res.headers.get("location"), current), host = (u) => new URL(u).host.replace(/^www\./, "");
+    // the shop's key never goes to another website, and an order is never sent on
+    if ((options.method || "GET") !== "GET" || host(next.href) !== host(current)) throw fail(502, `The address sends on to ${next.host}. Write the final address.`);
+    current = next.href;
+  }
+  throw fail(502, "Too many redirects");
+}
+
+module.exports = { safeFetch, isPrivate, fetchPage, textOf, linksOf, metaOf };

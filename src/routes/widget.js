@@ -10,6 +10,8 @@ const { handle, fail } = require("../lib/errors");
 const messenger = require("../services/messenger");
 const agent = require("../services/agent");
 const { notify } = require("../lib/notify");
+const { runTenant } = require("../lib/tenant");
+const { rateLimit } = require("../platform/queue");
 const { PUBLIC_BASE_URL } = require("../config");
 
 // any website may call these (the shop's own domain)
@@ -63,10 +65,11 @@ router.post("/:key/messages", handle(async (req, res) => {
   const psid = visitor(req.body.v);
   const text = String(req.body.text || "").trim().slice(0, 1000);
   if (!text) throw fail(400, "Write a message");
-  if (tooMany(psid)) throw fail(429, "Too many messages. Please wait a minute.");
+  // the visitor id is the browser's own choice, so the address counts too
+  if (tooMany(psid) || !(await rateLimit(`widget:${req.ip}`, 40, 60)).ok) throw fail(429, "Too many messages. Please wait a minute.");
   const sentAt = new Date();
   let firstTime = false;
-  await messenger.oneAtATime(`${org._id}:${psid}`, async () => {
+  await runTenant(org._id, () => messenger.oneAtATime(`${org._id}:${psid}`, async () => {
     let conv = await Conversation.findOne({ organizationId: org._id, psid });
     if (!conv) {
       firstTime = true;
@@ -76,7 +79,7 @@ router.post("/:key/messages", handle(async (req, res) => {
     messenger.addMessage(conv, "customer", text);
     await agent.handleCustomerMessage(org._id, conv, text, {});
     await conv.save();
-  });
+  }));
   if (firstTime) notify(org._id, "New chat on your website", text.slice(0, 120), "inbox", { push: false }).catch(() => {});
   const conv = await Conversation.findOne({ organizationId: org._id, psid }).select("messages").lean();
   res.json({ messages: shown(req, conv.messages, new Date(sentAt.getTime() - 1)) });

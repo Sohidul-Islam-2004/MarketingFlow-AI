@@ -2,7 +2,7 @@
 // The callback URL is registered automatically when the server starts (services/webhookSetup.js).
 const router = require("express").Router();
 const crypto = require("crypto");
-const { runSystem } = require("../lib/tenant");
+const { runSystem, runTenant } = require("../lib/tenant");
 const { SocialAccount, Conversation, ProcessedEvent } = require("../models");
 const { graph } = require("../lib/graph");
 const { decrypt } = require("../lib/crypto");
@@ -44,8 +44,11 @@ async function eachEvent(body) {
       const page = await SocialAccount.findOne({ platform: "Facebook", accountId: String(entry.id) }).select("+accessToken");
       if (!page) continue;
       await SocialAccount.updateOne({ _id: page._id }, { lastWebhookAt: new Date() });
-      for (const event of entry.messaging || []) await onMessage(page, event);
-      for (const change of entry.changes || []) if (change.field === "feed") await onFeedChange(page, change.value || {});
+      // from here on only this shop's data can be touched
+      await runTenant(page.organizationId, async () => {
+        for (const event of entry.messaging || []) await onMessage(page, event);
+        for (const change of entry.changes || []) if (change.field === "feed") await onFeedChange(page, change.value || {});
+      });
     }
     if (body.object === "instagram") {
       // entry.id = the Instagram account. Replies go out through its Facebook Page, so we need the Page too.
@@ -54,8 +57,10 @@ async function eachEvent(body) {
       const page = await SocialAccount.findOne({ organizationId: ig.organizationId, platform: "Facebook", accountId: ig.pageId }).select("+accessToken");
       if (!page) continue;
       await SocialAccount.updateOne({ _id: ig._id }, { lastWebhookAt: new Date() });
-      for (const event of entry.messaging || []) await onMessage(page, event, { channel: "Instagram", ownId: ig.accountId });
-      for (const change of entry.changes || []) if (change.field === "comments") await onInstagramComment(ig, change.value || {});
+      await runTenant(page.organizationId, async () => {
+        for (const event of entry.messaging || []) await onMessage(page, event, { channel: "Instagram", ownId: ig.accountId });
+        for (const change of entry.changes || []) if (change.field === "comments") await onInstagramComment(ig, change.value || {});
+      });
     }
   }
 }

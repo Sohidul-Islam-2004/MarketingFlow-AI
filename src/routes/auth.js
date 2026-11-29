@@ -51,6 +51,7 @@ router.post("/login", handle(async (req, res) => {
   const user = await User.findOne({ email }).select("+passwordHash");
   if (user?.lockedUntil > new Date()) throw fail(429, "This account is locked for 15 minutes after 5 wrong passwords.");
   if (!user || !(await checkPassword(req.body.password, user.passwordHash))) {
+    if (failedByIp.size > 20000) failedByIp.clear();
     failedByIp.set(req.ip, [...recent, Date.now()]);
     if (user) {
       user.failedLogins += 1;
@@ -126,8 +127,8 @@ router.post("/set-password", handle(async (req, res) => {
   await user.save();
   await Session.deleteMany({ userId: user._id }); // old logins end
   forgetSessions();
-  await startSession(req, res, user);
-  res.json({ ok: true });
+  await startSession(req, res, user, { mfaPending: !!user.mfaOn }); // a new password doesn't replace the second step
+  res.json({ ok: true, mfa: !!user.mfaOn });
 }));
 
 router.post("/password", requireLogin, handle(async (req, res) => {
@@ -138,7 +139,7 @@ router.post("/password", requireLogin, handle(async (req, res) => {
   await user.save();
   await Session.deleteMany({ userId: user._id }); // log out everywhere...
   forgetSessions();
-  await startSession(req, res, user); // ...except here
+  await startSession(req, res, { _id: user._id, organizationId: req.org }); // ...except here, in the same workspace
   res.json({ ok: true });
 }));
 
