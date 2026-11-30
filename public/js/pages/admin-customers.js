@@ -1,7 +1,7 @@
 // Super Admin → Customers: create shop accounts, give them a "set your password" link,
 // set the plan and end date, suspend / activate, delete.
 import { get, post, put, del } from "../api.js";
-import { esc, num, taka, dateOnly, ymd, pill, table, onAction, toast, openModal, confirmBox, options, liveSearch } from "../ui.js";
+import { withFace, esc, num, taka, dateOnly, ymd, pill, table, onAction, toast, openModal, confirmBox, options, liveSearch } from "../ui.js";
 
 const filters = { q: "", state: "" };
 const STATE = { active: ["Active", "green"], suspended: ["Suspended", "red"], expired: ["Plan ended", "yellow"] };
@@ -46,7 +46,7 @@ async function draw(root) {
     <div class="card mt">
       <div class="filters"><input data-filter="q" placeholder="Search shop, owner, email, phone…" value="${esc(filters.q)}"></div>
       ${table([
-        ["Shop", (c) => `<b>${esc(c.name)}</b>${c.isMe ? ` ${pill("You", "blue")}` : ""}<div class="small muted">${esc(c.phone || "")} · since ${dateOnly(c.createdAt)}</div>`],
+        ["Shop", (c) => withFace(c.logoUrl, c.name, `<b>${esc(c.name)}</b>${c.isMe ? ` ${pill("You", "blue")}` : ""}<div class="small muted">${c.phone ? `${esc(c.phone)} · ` : ""}since ${dateOnly(c.createdAt)}</div>`)],
         ["Owner", (c) => (c.owner ? `${esc(c.owner.name)}<div class="small muted">${esc(c.owner.email)}</div>${c.owner.invitePending ? pill("Hasn't set password", "yellow") : `<div class="small muted">Last login: ${c.owner.lastLoginAt ? dateOnly(c.owner.lastLoginAt) : "never"}</div>`}` : `<span class="muted">none</span>`)],
         ["Plan", (c) => `${esc(c.plan)}<div class="small muted">${c.expiresAt ? `until ${dateOnly(c.expiresAt)}` : "no end date"}</div>`],
         ["Status", (c) => pill(...STATE[c.state])],

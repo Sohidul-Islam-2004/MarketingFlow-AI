@@ -3,7 +3,7 @@
 import { get, post } from "../api.js";
 import { esc, shortTime, onAction, chips, $ } from "../ui.js";
 import { openPostEditor } from "../postEditor.js";
-import { row, leadIcon } from "../mobile/kit.js";
+import { row, leadIcon, thumb } from "../mobile/kit.js";
 
 const STATUS_COLOR = { "Needs Review": "yellow", Approved: "green", Cancelled: "red", Draft: "yellow", Scheduled: "blue", Publishing: "blue", Published: "green", "Partly published": "red", Failed: "red" };
 const STATUS_TONE = { yellow: "amber", blue: "blue", green: "green", red: "red" };
@@ -61,7 +61,7 @@ async function drawPosts(root) {
     const when = p.scheduledAt ? `${p.status === "Published" ? "" : "for "}${shortTime(p.scheduledAt)}` : "not scheduled";
     const where = p.targets.map((t) => t.accountName).join(", ") || "No Page chosen";
     return row({
-      action: "open", id: p._id, lead: leadIcon("content", STATUS_TONE[color] || "grey"),
+      action: "open", id: p._id, lead: p.assetIds?.[0] ? thumb(`/api/creative/assets/${p.assetIds[0]}/file`, p.title) : leadIcon("content", STATUS_TONE[color] || "grey"),
       title: esc(p.title || p.text.slice(0, 70) || "Untitled"),
       sub: p.lastError ? `<span style="color:var(--red)">${esc(p.lastError)}</span>` : `${esc(where)} · ${esc(when)}`,
       side: `<small class="st st-${STATUS_TONE[color] || "grey"}">${esc(p.status)}</small>`,

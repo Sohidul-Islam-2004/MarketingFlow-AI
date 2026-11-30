@@ -47,7 +47,7 @@ async function perShop(model, dateField, extraMatch = {}) {
 /* ---------- customers ---------- */
 router.get("/customers", handle(async (req, res) => {
   const [orgs, users, pages, orders, chats] = await Promise.all([
-    Organization.find().select("name phone plan expiresAt suspended createdAt").sort({ createdAt: -1 }).lean(),
+    Organization.find().select("name phone logoUrl plan expiresAt suspended createdAt").sort({ createdAt: -1 }).lean(),
     User.find().select("organizationId name email lastLoginAt").lean(),
     SocialAccount.find({ platform: { $in: ["Facebook", "Instagram"] } }).select("organizationId platform status").lean(),
     perShop(Order, "createdAt", { status: { $nin: ["cancelled", "returned"] } }),

@@ -19,6 +19,11 @@ const queue = require("../platform/queue");
 const storage = require("../platform/storage");
 const { N8N, AI, ORCHESTRATION_ENGINE } = require("../config");
 
+// Rows of several workspaces with the workspace's name
+async function named(rows) {
+  const orgs = await M.Organization.find({ _id: { $in: [...new Set(rows.map((r) => r.organizationId))] } }).select("name").lean();
+  return rows.map((r) => ({ ...r, workspace: orgs.find((o) => o._id === r.organizationId)?.name || (r.organizationId === "platform" ? "Platform" : "(deleted workspace)") }));
+}
 const log = (req, action, o = {}) => audit("platform", action, { actor: req.user, ip: req.ip, ...o });
 
 /* ---------- taxonomy ---------- */
@@ -63,7 +68,7 @@ router.put("/taxonomy/templates", handle(async (req, res) => {
 /* ---------- plans, billing, credits ---------- */
 router.get("/plans", handle(async (req, res) => res.json(await M.Plan.find().sort({ price: 1 }).lean())));
 router.put("/plans/:key", handle(async (req, res) => { await log(req, "plan.changed", { summary: req.params.key, after: req.body }); res.json(await M.Plan.findOneAndUpdate({ key: req.params.key }, { ...pick(req.body, ["name", "price", "limits", "features", "active"]), key: req.params.key }, { upsert: true, new: true })); }));
-router.get("/invoices", handle(async (req, res) => res.json(await M.SubscriptionInvoice.find().sort({ createdAt: -1 }).limit(200).lean())));
+router.get("/invoices", handle(async (req, res) => res.json(await named(await M.SubscriptionInvoice.find().sort({ createdAt: -1 }).limit(200).lean()))));
 router.post("/invoices/:id/paid", handle(async (req, res) => {
   const i = await M.SubscriptionInvoice.findOneAndUpdate({ _id: req.params.id, status: "due" }, { status: "paid", paidAt: new Date(), method: String(req.body.method || "by hand") }, { new: true }).lean();
   if (!i) throw fail(409, "Already paid");
@@ -142,7 +147,7 @@ router.get("/ai/costs", handle(async (req, res) => {
   const fam = (f) => tasks.filter((t) => TASKS[t._id]?.family === f).reduce((a, t) => ({ n: a.n + t.ok - t.hits, cost: a.cost + t.selfHosted + t.paid }), { n: 0, cost: 0 });
   const per = (x) => (x.n ? Math.round((x.cost / x.n) * 10000) / 10000 : null);
   const fairUse = [];
-  for (const t of tenants) { const o = orgs.find((x) => x._id === t._id); const p = await credits.planOf(t._id); t.name = o?.name || t._id; if (t.credits > (p.limits?.credits || 0)) fairUse.push({ org: t._id, name: t.name, credits: t.credits, plan: p.limits?.credits }); }
+  for (const t of tenants) { const o = orgs.find((x) => x._id === t._id); const p = await credits.planOf(t._id); t.name = o?.name || "(deleted workspace)"; if (t.credits > (p.limits?.credits || 0)) fairUse.push({ org: t._id, name: t.name, credits: t.credits, plan: p.limits?.credits }); }
   const a = all[0] || { requests: 0, selfHosted: 0, paid: 0, hits: 0, cacheable: 0, ok: 0 };
   const alerts = [];
   if (a.paid > 0) alerts.push(`Paid AI expense is ${Math.round(a.paid * 100) / 100}`);
@@ -166,7 +171,7 @@ router.get("/health", handle(async (req, res) => {
   const [runs, dead, webhooks, publish, accounts, outbound] = await Promise.all([M.WorkflowRun.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: { s: "$status", e: "$engine" }, n: { $sum: 1 } } }]), M.DeadLetter.countDocuments({ status: "open" }), M.WebhookEvent.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: "$status", n: { $sum: 1 } } }]), M.PublishingAttempt.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: "$ok", n: { $sum: 1 } } }]), M.SocialAccount.aggregate([{ $group: { _id: "$health", n: { $sum: 1 } } }]), M.OutboundMessage.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: { c: "$channel", s: "$status" }, n: { $sum: 1 } } }])]);
   res.json({ engine: ORCHESTRATION_ENGINE, database: true, redis: queue.redis ? queue.redis.status === "ready" : null, storage: await storage.health(), n8n, ai: registry.snapshot(), queues: await queue.health(), runs, dead, webhooks, publish, accounts, outbound });
 }));
-router.get("/audit", handle(async (req, res) => res.json(await M.AuditLog.find(req.query.org ? { organizationId: String(req.query.org) } : {}).sort({ createdAt: -1 }).limit(300).lean())));
+router.get("/audit", handle(async (req, res) => res.json(await named(await M.AuditLog.find(req.query.org ? { organizationId: String(req.query.org) } : {}).sort({ createdAt: -1 }).limit(300).lean()))));
 router.get("/workflows", handle(async (req, res) => res.json(await M.WorkflowDefinition.find().sort({ key: 1 }).lean())));
 router.put("/workflows/:key", handle(async (req, res) => res.json(await M.WorkflowDefinition.findOneAndUpdate({ key: req.params.key }, pick(req.body, ["enabled", "engine"]), { new: true }))));
 

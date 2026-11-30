@@ -7,6 +7,7 @@
 import { get, post, put, del } from "../api.js";
 import { esc, dateTime, onAction, toast, pill, table, confirmBox, $ } from "../ui.js";
 import { isPhone } from "../app.js";
+import { can } from "../kit.js";
 import { drawWebsite } from "../website.js";
 import { drawWebChat } from "../webchat.js";
 
@@ -97,6 +98,7 @@ async function draw(root, justConnected) {
     <div class="card" id="webChatBox"><p class="small muted">Loading…</p></div>
 
 `;
+  if (!can("settings.view")) { for (const x of ["#webChatBox", "#websiteBox"]) root.querySelector(x).innerHTML = `<p class="small muted">Your role doesn't include this. Ask the owner.</p>`; return; }
   drawWebChat(root.querySelector("#webChatBox")).catch((e) => { const b = root.querySelector("#webChatBox"); if (b) b.innerHTML = `<p class="small muted">${esc(e.message)}</p>`; });
   drawWebsite(root.querySelector("#websiteBox")).catch((e) => { const b = root.querySelector("#websiteBox"); if (b) b.innerHTML = `<p class="small muted">${esc(e.message)}</p>`; });
 }

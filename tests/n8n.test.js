@@ -11,9 +11,9 @@ const docker = (...x) => execFileSync("docker", x, { maxBuffer: 64e6 }).toString
 const s = shop("N8n"), { call, runs, finished, insertRun } = s;
 const sentRun = (_org, key, extra) => insertRun(key, extra);
 let org = "", run = s.run;
-const hook = (body, { secret = process.env.N8N_TRIGGER_SECRET, ts = String(Date.now()) } = {}) => { const raw = JSON.stringify(body); return fetch(HOOK, { method: "POST", headers: { "Content-Type": "application/json", "X-MF-Timestamp": ts, "X-MF-Signature": "sha256=" + crypto.createHmac("sha256", secret).update(`${ts}.${raw}`).digest("hex") }, body: raw }); };
+const hook = (body, { secret = process.env.N8N_TRIGGER_SECRET, ts = String(Date.now()) } = {}) => { const raw = JSON.stringify(body); return fetch(HOOK, { method: "POST", headers: { "Content-Type": "application/json", Connection: "close", "X-MF-Timestamp": ts, "X-MF-Signature": "sha256=" + crypto.createHmac("sha256", secret).update(`${ts}.${raw}`).digest("hex") }, body: raw }); };
 const stepKey = () => crypto.createHmac("sha256", process.env.N8N_CALLBACK_SECRET).update("n8n-step-key").digest("hex");
-const internal = (url, body, headers = { "x-mf-key": stepKey() }) => fetch(`${BASE}/internal${url}`, { method: "POST", headers: { "Content-Type": "application/json", ...headers }, body: JSON.stringify(body) });
+const internal = (url, body, headers = { "x-mf-key": stepKey() }) => fetch(`${BASE}/internal${url}`, { method: "POST", headers: { "Content-Type": "application/json", Connection: "close", ...headers }, body: JSON.stringify(body) });
 
 before(async () => { await s.start(); org = s.org; });
 
@@ -144,7 +144,7 @@ test("the same request twice runs a step once; the same event twice changes noth
 test("the backend refuses wrong keys and unsigned, wrong or old callbacks", async () => {
   const id = sentRun(org, "WF-MKT-004");
   for (const u of ["/n8n/plan", "/n8n/step", "/n8n/tick", "/n8n/error", "/n8n/knowledge", "/ai/v1/chat/completions"]) assert.equal((await internal(u, { executionId: id }, { "x-mf-key": "wrong" })).status, 401, u);
-  const send = (secret, ts = String(Date.now())) => { const raw = JSON.stringify({ executionId: id, status: "SUCCEEDED" }); return fetch(`${BASE}/internal/n8n/callback`, { method: "POST", headers: { "Content-Type": "application/json", "X-MF-Timestamp": ts, "X-MF-Signature": "sha256=" + crypto.createHmac("sha256", secret).update(`${ts}.${raw}`).digest("hex") }, body: raw }); };
+  const send = (secret, ts = String(Date.now())) => { const raw = JSON.stringify({ executionId: id, status: "SUCCEEDED" }); return fetch(`${BASE}/internal/n8n/callback`, { method: "POST", headers: { "Content-Type": "application/json", Connection: "close", "X-MF-Timestamp": ts, "X-MF-Signature": "sha256=" + crypto.createHmac("sha256", secret).update(`${ts}.${raw}`).digest("hex") }, body: raw }); };
   assert.equal((await send("wrong")).status, 401);
   assert.equal((await send(process.env.N8N_CALLBACK_SECRET, String(Date.now() - 6 * 60e3))).status, 401);
   assert.equal((await runs()).find((r) => r._id === id).status, "sent");

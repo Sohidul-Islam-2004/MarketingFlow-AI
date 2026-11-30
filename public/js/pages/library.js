@@ -1,5 +1,5 @@
 // Creative library: files with rights and approval, designs made from templates, sizes
-import { tabs, resource, head, btn, ask, state, get, post, put, esc, toast, onAction, upload, can, pill, t } from "../kit.js";
+import { card, tabs, resource, head, btn, ask, state, get, post, put, esc, toast, onAction, upload, can, pill, t } from "../kit.js";
 
 export const render = (root, p) => tabs(root, [["assets", "Library", assets], ["make", "Make a design", make], ["templates", "Templates", templates]], p.tab);
 
@@ -21,7 +21,7 @@ async function assets(box) {
 
 async function make(box) {
   const [{ presets, templates: list }, products, library] = await Promise.all([get("/api/creative/presets"), get("/api/products").catch(() => []), get("/api/creative/assets").catch(() => [])]);
-  box.innerHTML = head("Make a design", "Made from templates with your photos, colours and catalogue prices. No AI image service is used.", btn("go", "Make a design")) + `<div id="out" class="kit-grid"></div>`;
+  box.innerHTML = head("Make a design", "Made from templates with your photos, colours and catalogue prices. No AI image service is used.", btn("go", "Make a design")) + card("Sizes", `<div class="kit-sizes">${Object.values(presets).map((v) => `<div><i style="aspect-ratio:${v.width}/${v.height}"></i><b>${esc(v.name)}</b><small class="muted">${v.width}×${v.height}</small></div>`).join("")}</div>`) + `<div id="out" class="kit-grid">${library.filter((a) => a.tags?.includes("design")).slice(0, 12).map((a) => `<div class="card kit-asset"><img loading="lazy" alt="${esc(a.name)}" src="/api/creative/assets/${a._id}/file"><b>${esc(a.name)}</b><div class="small muted">${a.width}×${a.height}</div></div>`).join("")}</div>`;
   onAction(box, { go: () => ask("Make a design", [{ name: "templateKey", label: "Template", type: "select", options: list.map((x) => [x.key, x.name]) }, { name: "presets", label: "Sizes", type: "multi", options: Object.entries(presets).map(([k, v]) => [k, v.name]), value: ["square"] }, { name: "productId", label: "Product (its price and photo)", type: "select", options: [["", "–"], ...products.map((p) => [p._id, p.name])] }, { name: "photo", label: "Photo", type: "select", options: [["", "–"], ...library.filter((a) => a.kind === "image").map((a) => [a._id, a.name])] }, { name: "copy.headline", label: "Headline" }, { name: "copy.details", label: "Details" }, { name: "copy.badge", label: "Badge", half: true }, { name: "copy.cta", label: "Call to action", half: true }, { name: "hypothesis", label: "Test hypothesis (optional)" }], { label: "Make", save: async (d) => { const r = await post("/api/creative/make", d); box.querySelector("#out").innerHTML = r.map((v) => `<div class="card kit-asset"><img alt="${esc(v.label)}" src="/api/creative/assets/${v.assetId}/file"><b>${esc(v.label)}</b><div class="small muted">${v.width}×${v.height}</div></div>`).join(""); toast("Saved in the library (waits for approval)"); } }) });
 }
 

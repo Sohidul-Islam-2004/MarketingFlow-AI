@@ -11,7 +11,6 @@ const risk = require("../src/services/risk");
 const stock = require("../src/services/stock");
 const ads = require("../src/services/ads");
 const social = require("../src/services/social");
-const creative = require("../src/services/creative");
 const flow = require("../src/services/contentFlow");
 const reports = require("../src/services/reports");
 const experiments = require("../src/services/experiments");
@@ -21,7 +20,8 @@ const storage = require("../src/platform/storage");
 const crm = require("../src/services/crm");
 const credits = require("../src/ai/credits");
 
-module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, products, campaigns, brand, w, startShop }) {
+module.exports = async function pages({ ORG, SHOP, put, id, ago, ahead, day, users, products, campaigns, brand, w, startShop }) {
+  const startedAt = SHOP.startedAt;
   const P = (sku) => products[sku];
   const line = (sku, v = 0) => ({ productId: P(sku)._id, variantId: P(sku).variants[v]._id, name: P(sku).name });
   const refresh = (model, key, set, only = {}) => model.updateOne({ _id: id(`${model.modelName}:${key}`), organizationId: ORG, ...only }, set);
@@ -32,18 +32,18 @@ module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, pr
   const SCOPES = ["pages_show_list", "pages_manage_posts", "pages_read_engagement", "pages_manage_engagement", "pages_manage_metadata", "pages_messaging", "pages_read_user_content", "read_insights", "instagram_basic", "instagram_content_publish", "instagram_manage_comments", "instagram_manage_messages", "instagram_manage_insights", "ads_read", "ads_management", "business_management", "leads_retrieval", "whatsapp_business_messaging", "whatsapp_business_management"];
   const token = encrypt("demo-token");
   const account = async (key, platform, accountId, accountName, extra = {}) => put(M.SocialAccount, key, { platform, accountId, accountName, accessToken: token, status: "active", health: "Connected", category: "Clothing (Brand)", connectedBy: users.owner.name, scopes: SCOPES, capabilities: await social.capabilitiesFor(ORG, platform, SCOPES), webhooksOn: true, lastSyncAt: ago(0, 1), lastWebhookAt: ago(0, 1), ...extra }, ago(40));
-  const fb = await account("fb", "Facebook", "demo-page", "Rongdhonu Fashion (demo)");
-  const ig = await account("ig", "Instagram", "demo-instagram", "rongdhonu.fashion (demo)", { pageId: "demo-page" });
-  await put(M.WhatsAppNumber, "wa", { phoneNumberId: "demo-whatsapp", wabaId: "demo-waba", display: "+880 1711-000100", name: "Rongdhonu Fashion (demo)", token, status: "Connected", lastWebhookAt: ago(0, 2) }, ago(40));
+  const fb = await account("fb", "Facebook", SHOP.page, `${SHOP.name} (demo)`);
+  const ig = await account("ig", "Instagram", `${SHOP.page}-ig`, `${SHOP.handle} (demo)`, { pageId: SHOP.page });
+  await put(M.WhatsAppNumber, "wa", { phoneNumberId: `${SHOP.page}-wa`, wabaId: "demo-waba", display: "+880 1711-000100", name: `${SHOP.name} (demo)`, token, status: "Connected", lastWebhookAt: ago(0, 2) }, ago(40));
   await put(M.MetaConnection, "main", { metaUserId: "demo-user", name: `${users.owner.name} (demo)`, userId: users.owner.id, token, scopes: SCOPES, status: "Connected", expiresAt: ahead(50), lastCheckAt: ago(0, 1) }, ago(40));
-  await put(M.BusinessPortfolio, "main", { businessId: "demo-business", name: "Rongdhonu Ltd. (demo)", verification: "verified" });
-  await M.AdAccount.updateOne({ _id: id("AdAccount:demo"), organizationId: ORG }, { state: "Connected", accountStatus: 1, access: ["ADVERTISE", "ANALYZE"], connectionId: id("MetaConnection:main"), businessId: "demo-business", lastSyncAt: ago(0, 1), name: "Rongdhonu Ads (demo)" });
+  await put(M.BusinessPortfolio, "main", { businessId: "demo-business", name: `${SHOP.short} Ltd. (demo)`, verification: "verified" });
+  await M.AdAccount.updateOne({ _id: id("AdAccount:demo"), organizationId: ORG }, { state: "Connected", accountStatus: 1, access: ["ADVERTISE", "ANALYZE"], connectionId: id("MetaConnection:main"), businessId: "demo-business", lastSyncAt: ago(0, 1), name: `${SHOP.short} Ads (demo)` });
   const ctgBranch = await put(M.Branch, "ctg", { name: "Chattogram outlet", address: "GEC Circle, Chattogram", district: "Chattogram", phone: "01711000102", hours: "10:00-20:30" });
   await M.Warehouse.updateOne({ _id: w.ctg, organizationId: ORG }, { branchId: ctgBranch });
-  const kids = await put(M.Brand, "kids", { name: "Rongdhonu Kids", description: "Soft, safe clothes for children.", location: "Dhaka", colors: { primary: "#00897b", secondary: "#004d40", text: "#ffffff" }, voice: { tone: "playful", language: "bn", vocabulary: ["নরম", "আরাম"], emoji: "many", ctaStyle: "soft", forbidden: [] } });
+  const kids = await put(M.Brand, "kids", { name: `${SHOP.short} Kids`, description: "Soft, safe clothes for children.", location: "Dhaka", colors: { primary: "#00897b", secondary: "#004d40", text: "#ffffff" }, voice: { tone: "playful", language: "bn", vocabulary: ["নরম", "আরাম"], emoji: "many", ctaStyle: "soft", forbidden: [] } });
 
   /* ---------- brand, studio ---------- */
-  await put(M.HashtagSet, "eid", { name: "Eid", tags: ["#EidCollection", "#ঈদ", "#Panjabi", "#RongdhonuFashion"], pillar: "promotional" });
+  await put(M.HashtagSet, "eid", { name: "Eid", tags: ["#EidCollection", "#ঈদ", "#Panjabi", `#${SHOP.name.replace(/\s/g, "")}`], pillar: "promotional" });
   await put(M.HashtagSet, "deshi", { name: "Deshi craft", tags: ["#Jamdani", "#Tangail", "#DeshiPonno"], pillar: "educational" });
   await put(M.CopyTemplate, "bn", { kind: "caption", name: "Product arrival (Bangla)", text: "{product} এখন {brand}-এ। দাম মাত্র {price}। {cta}", language: "bn" });
   await put(M.CopyTemplate, "ad", { kind: "ad", name: "Offer ad (English)", text: "{product} at {price}. {offer}. Cash on delivery all over Bangladesh. {cta}", language: "en" });
@@ -65,50 +65,31 @@ module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, pr
   const combo = await put(M.Product, "CB-601", { name: "Eid Family Combo", nameBn: "ঈদ ফ্যামিলি কম্বো", sku: "CB-601", category: "Combo", price: 3700, costPrice: 2280, description: "One embroidered panjabi and one kids frock... a bundle of two products.", alwaysAvailable: true, variants: [{ _id: id("variant:CB-601"), name: "Default", sku: "CB-601", onHand: 0, reserved: 0, available: 0 }] }, ago(20));
   const cream = await put(M.Product, "BC-701", { name: "Baby Skin Cream (prescription)", sku: "BC-701", category: "Kids", price: 420, costPrice: 300, description: "Sold only with a verified prescription.", regulated: { prescription: true }, variants: [{ _id: id("variant:BC-701"), name: "Default", sku: "BC-701", onHand: 12, reserved: 0, available: 12 }] }, ago(20));
 
-  /* ---------- simple product pictures, drawn here (no image AI) ---------- */
-  const SHAPE = {
-    Men: (c) => `<path d="M300 180 L420 130 Q500 190 580 130 L700 180 L820 360 L720 420 L690 360 L690 860 L310 860 L310 360 L280 420 L180 360 Z" fill="${c}"/><path d="M500 175 L500 420" stroke="#00000055" stroke-width="10"/>`,
-    Women: (c) => `<path d="M360 130 Q500 90 640 130 L720 870 Q500 930 280 870 Z" fill="${c}"/><path d="M360 130 Q700 400 700 870" stroke="#ffd54f" stroke-width="34" fill="none"/><path d="M290 800 Q500 860 712 800" stroke="#ffd54f" stroke-width="26" fill="none"/>`,
-    Kids: (c) => `<path d="M400 180 Q500 230 600 180 L640 420 L800 840 Q500 900 200 840 L360 420 Z" fill="${c}"/><circle cx="500" cy="440" r="22" fill="#ffffffaa"/>`,
-  };
-  const COLOURS = { "PJ-101": ["#90a4ae", "#eceff1"], "PJ-102": ["#263238", "#d7ccc8"], "SR-201": ["#c62828", "#fce4ec"], "SR-202": ["#1565c0", "#e3f2fd"], "TP-301": ["#2e7d32", "#e8f5e9"], "TS-401": ["#212121", "#eeeeee"], "SH-402": ["#90caf9", "#37474f"], "KD-501": ["#ec407a", "#fff8e1"], "CB-601": ["#6a1b9a", "#f3e5f5"], "BC-701": ["#80cbc4", "#e0f2f1"] };
-  for (const [sku, [fg, bg]] of Object.entries(COLOURS)) await attempt(`picture ${sku}`, async () => {
-    const product = await M.Product.findOne({ organizationId: ORG, sku }).lean();
-    if (!product || product.imageUrl) return;
-    const shape = SHAPE[product.category] || SHAPE.Men;
-    const png = await creative.render(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 1000" width="640" height="640"><rect width="1000" height="1000" fill="${bg}"/>${shape(fg)}</svg>`, 640, 640);
-    const photo = await put(M.Photo, sku, { kind: "product", productId: product._id, mimeType: "image/png", data: png.toString("base64"), size: png.length });
-    await M.Product.updateOne({ _id: product._id, organizationId: ORG }, { imageUrl: `/photos/${photo}` });
-  });
-
-  /* ---------- creative library (rendered here, no image AI) ---------- */
-  await creative.ensure(ORG);
-  if (!(await M.CreativeVariant.exists({ organizationId: ORG, hypothesis: "Demo: price first" }))) {
-    for (const [templateKey, sku, copy, hypothesis] of [["product_focus", "PJ-102", { headline: "ঈদ পাঞ্জাবি", cta: "ইনবক্সে অর্ডার করুন" }, "Demo: price first"], ["offer_banner", "SR-201", { badge: "EID10", headline: "জামদানি শাড়ি", details: "১০% ছাড়, কোড EID10", cta: "অর্ডার করুন" }, "Demo: offer first"], ["new_arrival", "TS-401", { badge: "NEW", headline: "Drop Shoulder T-Shirt" }, "Demo: new badge"]])
-      await attempt(`design ${sku}`, () => creative.make(ORG, { templateKey, presets: ["square", "story"], copy, brandId: brand._id, productId: P(sku)._id, campaignId: campaigns.eid, label: sku, hypothesis }, users.manager));
-  }
-  const files = await M.CreativeAsset.find({ organizationId: ORG }).sort({ createdAt: 1 }).lean();
-  for (const [i, a] of files.entries()) if (a.approval === "pending" && i < files.length - 1) await M.CreativeAsset.updateOne({ _id: a._id, organizationId: ORG }, { approval: "approved", approvedBy: users.manager.name, tags: [...new Set([...a.tags, "eid", "demo"])] });
+  /* ---------- pictures: products, logos, portraits, banners (drawn by demo-art.js) ---------- */
+  const art = await require("./seed-demo-media")({ ORG, SHOP, put, id, ago, users, products, campaigns, brand, kids, fb, ig, attempt });
+  const files = await M.CreativeAsset.find({ organizationId: ORG, archived: false }).sort({ createdAt: 1 }).lean();
 
   /* ---------- posts in every state ---------- */
   const target = (a, platform, name, extra = {}) => ({ accountId: a, platform, accountName: name, status: "pending", ...extra });
-  const FB = (x) => target(fb, "Facebook", "Rongdhonu Fashion (demo)", x), IG = (x) => target(ig, "Instagram", "rongdhonu.fashion (demo)", x);
+  const FB = (x) => target(fb, "Facebook", `${SHOP.name} (demo)`, x), IG = (x) => target(ig, "Instagram", `${SHOP.handle} (demo)`, x);
   for (const key of ["p1", "p2", "p3", "p4"]) await refresh(M.ContentItem, key, { targets: key === "p2" ? [FB(), IG()] : [FB()] }, { "targets.0": { $exists: false } });
-  for (const [key, n] of [["p5", 1], ["p6", 2]]) await refresh(M.ContentItem, key, { targets: [FB({ status: "published", postId: `demo-page_${n}` })] }, { "targets.0": { $exists: false } });
+  for (const [key, n] of [["p5", 1], ["p6", 2]]) await refresh(M.ContentItem, key, { targets: [FB({ status: "published", postId: `${SHOP.page}_${n}` })] }, { "targets.0": { $exists: false } });
   const post = (key, doc, at) => put(M.ContentItem, key, { brandId: brand._id, ownerId: users.manager.id, format: "text", ...doc }, at);
-  await post("p7", { title: "Flash sale (failed)", text: "আজ রাত ১০টা পর্যন্ত টি-শার্টে ছাড়!", status: "Failed", scheduledAt: ago(2), targets: [FB({ status: "failed", attempts: 3, error: "This is a demo account: nothing is sent to Meta" })], lastError: "Rongdhonu Fashion (demo): This is a demo account: nothing is sent to Meta" }, ago(3));
-  await post("p8", { title: "Jamdani reel", text: "জামদানির জমিনে গল্প।", format: "reel", status: "Partly published", scheduledAt: ago(4), publishedAt: ago(4), targets: [FB({ status: "published", postId: "demo-page_3" }), IG({ status: "failed", attempts: 3, error: "Demo: the video format was refused" })], lastError: "rongdhonu.fashion (demo): Demo: the video format was refused" }, ago(5));
+  await post("p7", { title: "Flash sale (failed)", text: "আজ রাত ১০টা পর্যন্ত টি-শার্টে ছাড়!", status: "Failed", scheduledAt: ago(2), targets: [FB({ status: "failed", attempts: 3, error: "This is a demo account: nothing is sent to Meta" })], lastError: "Facebook (demo): This is a demo account: nothing is sent to Meta" }, ago(3));
+  await post("p8", { title: "Jamdani reel", text: "জামদানির জমিনে গল্প।", format: "reel", status: "Partly published", scheduledAt: ago(4), publishedAt: ago(4), targets: [FB({ status: "published", postId: `${SHOP.page}_3` }), IG({ status: "failed", attempts: 3, error: "Demo: the video format was refused" })], lastError: "Instagram (demo): Demo: the video format was refused" }, ago(5));
   await post("p9", { title: "Kids frock launch", brandId: kids, text: "নরম সুতির ফ্রক, ৩-৮ বছর।", status: "Draft", targets: [FB(), IG()] }, ago(1));
-  await post("p10", { title: "Friday story", text: "শুক্রবারের শুভেচ্ছা 🌼", format: "story", status: "Scheduled", scheduledAt: ahead(1, 10), targets: [IG()], assetIds: files.slice(0, 1).map((f) => f._id) }, ago(1));
-  await refresh(M.ContentItem, "p10", { assetIds: files.slice(0, 1).map((x) => x._id) });
+  await post("p10", { title: "Friday story", text: "শুক্রবারের শুভেচ্ছা 🌼", format: "story", status: "Scheduled", scheduledAt: ahead(1, 10), targets: [IG()], assetIds: art.of("eid", "story") }, ago(1));
   await post("p11", { title: "Winter teaser", text: "শীত আসছে, নতুন কিছু আসছে।", status: "Scheduled", scheduledAt: ahead(9, 19), targets: [FB(), IG()] }, ago(1));
-  for (let i = 0; i < 6; i++) await post(`old${i}`, { title: ["Size help", "Store hours", "Fabric care", "Panjabi reel", "Saree styling", "Thank you"][i], text: "আমাদের সাথে থাকার জন্য ধন্যবাদ।", status: "Published", scheduledAt: ago(15 + i * 4), publishedAt: ago(15 + i * 4), targets: [FB({ status: "published", postId: `demo-page_${10 + i}` })] }, ago(16 + i * 4));
+  for (let i = 0; i < 6; i++) await post(`old${i}`, { title: ["Size help", "Store hours", "Fabric care", "Panjabi reel", "Saree styling", "Thank you"][i], text: "আমাদের সাথে থাকার জন্য ধন্যবাদ।", status: "Published", scheduledAt: ago(15 + i * 4), publishedAt: ago(15 + i * 4), targets: [FB({ status: "published", postId: `${SHOP.page}_${10 + i}` })] }, ago(16 + i * 4));
   // still waiting posts never lie in the past
   for (const [key, d] of [["p1", ahead(3, 19)], ["p2", ahead(5, 20)], ["p10", ahead(1, 10)], ["p11", ahead(9, 19)]]) {
     const row = await M.ContentItem.findOne({ _id: id(`ContentItem:${key}`), organizationId: ORG });
     if (row && ["Scheduled", "Failed", "Publishing"].includes(row.status) && row.scheduledAt < new Date(Date.now() + 43200e3)) { Object.assign(row, { status: "Scheduled", scheduledAt: d, lastError: null, nextTryAt: null, lockedUntil: null }); row.targets.forEach((t) => Object.assign(t, { status: "pending", attempts: 0, error: null })); await row.save(); }
   }
-  const review = await post("p12", { title: "Wedding collection", text: "বিয়ের কেনাকাটায় আমাদের জামদানি।", status: "Draft", targets: [FB()] }, ago(1));
+  // every post has its picture; p12 waits for approval and keeps what was sent
+  for (const [key, name, size] of [["p1", "eid", "square"], ["p2", "jamdani", "portrait"], ["p3", "tee", "square"], ["p4", "winter", "square"], ["p5", "kids", "portrait"], ["p6", "jamdani", "square"], ["p7", "tee", "portrait"], ["p8", "jamdani", "story"], ["p9", "kids", "square"], ["p10", "eid", "story"], ["p11", "winter", "portrait"], ["old0", "eid", "portrait"], ["old1", "winter", "square"], ["old2", "jamdani", "square"], ["old3", "eid", "story"], ["old4", "jamdani", "portrait"], ["old5", "kids", "square"]])
+    if (art.of(name, size).length) await refresh(M.ContentItem, key, { assetIds: art.of(name, size), format: size === "story" ? (key === "p8" || key === "old3" ? "reel" : "story") : "image" });
+  const review = await post("p12", { assetIds: art.of("jamdani", "square"), title: "Wedding collection", text: "বিয়ের কেনাকাটায় আমাদের জামদানি।", status: "Draft", targets: [FB()] }, ago(1));
   if (!(await M.Approval.exists({ organizationId: ORG, refId: review }))) {
     await flow.submit(ORG, await M.ContentItem.findOne({ _id: review, organizationId: ORG }), users.manager);
     const a = await M.Approval.findOne({ organizationId: ORG, refId: review }).lean();
@@ -121,7 +102,7 @@ module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, pr
   /* ---------- community and inbox ---------- */
   const chat = (key, channel, customerName, rows, extra = {}, days = 0.3) => {
     const start = Date.now() - days * 86400e3, messages = rows.map((m, i) => ({ ...m, at: new Date(start + i * 90e3) })), last = messages[messages.length - 1];
-    return put(M.Conversation, key, { psid: `${{ WhatsApp: "wa_", Website: "web_" }[channel] || ""}demo_${key}`, channel, pageId: channel === "WhatsApp" || channel === "Website" ? null : "demo-page", customerName, messages, lastMessage: last.text, lastCustomerAt: [...messages].reverse().find((m) => m.from === "customer").at, firstReplyAt: messages[1]?.at || null, ...extra }, new Date(start));
+    return put(M.Conversation, key, { psid: `${{ WhatsApp: "wa_", Website: "web_" }[channel] || ""}demo_${key}`, channel, pageId: channel === "WhatsApp" || channel === "Website" ? null : SHOP.page, customerName, messages, lastMessage: last.text, lastCustomerAt: [...messages].reverse().find((m) => m.from === "customer").at, firstReplyAt: messages[1]?.at || null, ...extra }, new Date(start));
   };
   const c = (text) => ({ from: "customer", text }), ai = (text, confidence = 92) => ({ from: "ai", text, meta: { intent: "question", confidence, sources: ["Delivery time"] } }), a = (text) => ({ from: "agent", text }), sys = (text) => ({ from: "system", text });
   await chat("x1", "Website", "Website visitor", [c("Do you deliver to Cox's Bazar?"), ai("Yes. Outside Dhaka it takes 3 to 5 days.")], { language: "en" }, 0.1);
@@ -130,9 +111,10 @@ module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, pr
   await chat("x4", "Messenger", "Ritu Saha", [c("Is the frock okay for a 2 year old?"), ai("The Kids Frock is made for 3 to 8 years.", 58)], { status: "needs_human", handoffReason: "The AI is not sure (58%)", suggestion: { text: "The frock is sized for 3 to 8 years. For a 2 year old it will be a little loose.", intent: "size", confidence: 58 }, assignedTo: users.support.id, unread: 1, priority: "normal" }, 0.15);
   await chat("x5", "WhatsApp", "Tanjila Haque", [c("Ami 2 ta t-shirt nite chai, black M"), ai("Drop Shoulder T-Shirt (M / Black) × 2 = ৳1,100. Please send your name, address and phone."), c("Tanjila, House 5 Road 2 Uttara")], { language: "banglish", draft: { items: [{ ...line("TS-401"), qty: 2, price: 550 }], status: "collecting", customerName: "Tanjila Haque", address: "House 5, Road 2, Uttara" } }, 0.12);
   await put(M.Cart, "x5", { conversationId: id("Conversation:x5"), customerName: "Tanjila Haque", items: [{ ...line("TS-401"), qty: 2, price: 550 }], subtotal: 1100, status: "open", lastActiveAt: ago(0.12) });
-  await put(M.Comment, "c7", { platform: "Facebook", pageId: "demo-page", commentId: "demo_c7", postId: "demo-page_1", fromName: "Polash Roy", message: "Delivery charge koto?", category: "delivery", status: "waiting", reply: "ঢাকায় ৮০, বাইরে ১৩০ টাকা।", suggestion: "ঢাকায় ৮০, বাইরে ১৩০ টাকা।", replySendAt: ahead(10), classifiedBy: "rules", confidence: 95 }, ago(0.05));
+  await art.portraits();
+  await put(M.Comment, "c7", { platform: "Facebook", pageId: SHOP.page, commentId: "demo_c7", postId: `${SHOP.page}_1`, fromName: "Polash Roy", message: "Delivery charge koto?", category: "delivery", status: "waiting", reply: "ঢাকায় ৮০, বাইরে ১৩০ টাকা।", suggestion: "ঢাকায় ৮০, বাইরে ১৩০ টাকা।", replySendAt: ahead(10), classifiedBy: "rules", confidence: 95 }, ago(0.05));
   await refresh(M.Comment, "c7", { status: "waiting", replySendAt: ahead(10), error: "" });
-  await put(M.Comment, "c8", { platform: "Instagram", pageId: "demo-page", commentId: "demo_c8", postId: "demo-page_3", fromName: "sneha.k", message: "How much for the red one?", category: "price", status: "failed", reply: "The red jamdani is ৳6,800.", error: "This is a demo account: nothing is sent to Meta", classifiedBy: "model", confidence: 88 }, ago(0.9));
+  await put(M.Comment, "c8", { platform: "Instagram", pageId: SHOP.page, commentId: "demo_c8", postId: `${SHOP.page}_3`, fromName: "sneha.k", message: "How much for the red one?", category: "price", status: "failed", reply: "The red jamdani is ৳6,800.", error: "This is a demo account: nothing is sent to Meta", classifiedBy: "model", confidence: 88 }, ago(0.9));
   for (const [key, title, keywords, answer] of [["cod", "Cash on delivery", ["cash", "delivery"], "জি, সারা দেশে ক্যাশ অন ডেলিভারি আছে।"], ["hours", "Opening hours", ["open", "time"], "আমাদের আউটলেট প্রতিদিন সকাল ১০টা থেকে রাত ৯টা পর্যন্ত খোলা।"]]) await put(M.CannedReply, key, { title, keywords, answer, uses: 12 });
   await put(M.AutoReplyRule, "complaint", { channel: "*", intent: "complaint", mode: "off", threshold: 60 });
   await put(M.AutoReplyRule, "ig", { channel: "Instagram", intent: "size", mode: "suggest", threshold: 75 });
@@ -141,13 +123,13 @@ module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, pr
     await put(M.SupportTicket, key, { subject, body: "Demo ticket", kind, priority, department, status, assignedTo: users.support.id, dueAt: ahead(d), firstResponseAt: ago(0, 5), resolvedAt: status === "resolved" ? ago(0, 2) : null, csat: status === "resolved" ? 5 : null, notes: [{ by: users.support.name, text: "Called the customer", at: ago(0, 5) }] }, ago(1));
   for (const key of ["m2", "w2"]) await M.SupportTicket.updateOne({ _id: id(`SupportTicket:${key}`), organizationId: ORG, status: "open" }, { dueAt: ahead(1), escalated: false });
   for (const [i, u] of [users.support, users.support, users.sales, users.support].entries()) await put(M.AgentAssignment, `done${i}`, { conversationId: id(`Conversation:${["m3", "i1", "x3", "x2"][i]}`), userId: u.id, reason: "Customer asked for a person", department: "Support", assignedAt: ago(5 - i), firstReplyAt: new Date(+ago(5 - i) + (4 + i * 3) * 60e3), resolvedAt: new Date(+ago(5 - i) + 3600e3), releasedAt: new Date(+ago(5 - i) + 3600e3), csat: [5, 4, 5, 3][i] }, ago(5 - i));
-  for (const [i, [rating, text]] of [[5, "কাপড় খুব ভালো"], [4, "Delivery was quick"], [5, "Thank you!"], [2, "Parcel was late"], [4, ""]].entries()) await put(M.Feedback, `f${i}`, { customerId: id(`Customer:l${i + 1}`), token: `demo-feedback-${i}`, rating, text, askedAt: ago(6 - i), answeredAt: ago(5 - i) }, ago(6 - i));
+  for (const [i, [rating, text]] of [[5, "কাপড় খুব ভালো"], [4, "Delivery was quick"], [5, "Thank you!"], [2, "Parcel was late"], [4, ""]].entries()) await put(M.Feedback, `f${i}`, { customerId: id(`Customer:l${i + 1}`), token: `demo-feedback-${SHOP.own ? "own-" : ""}${i}`, rating, text, askedAt: ago(6 - i), answeredAt: ago(5 - i) }, ago(6 - i));
 
   /* ---------- ads, budget, optimisation, experiments ---------- */
   await put(M.AudienceReference, "repeat", { adAccountId: id("AdAccount:demo"), name: "Bought twice or more (demo)", kind: "custom", source: "CRM segment", consentBasis: "Customers who agreed in the order form", uploadStatus: "not sent (demo)", sizeEstimate: { lower: 900, upper: 1200 }, retentionDays: 180 });
   await put(M.AudienceReference, "look", { adAccountId: id("AdAccount:demo"), name: "Lookalike 1% Bangladesh (demo)", kind: "lookalike", source: "Bought twice or more", consentBasis: "Customers who agreed in the order form", uploadStatus: "not sent (demo)", sizeEstimate: { lower: 380000, upper: 450000 } });
   await put(M.AudienceReference, "saved", { adAccountId: id("AdAccount:demo"), name: "Women 18-40, Dhaka (demo)", kind: "saved", source: "Saved audience", consentBasis: "No personal data", spec: { countries: ["BD"], ageMin: 18, ageMax: 40, genders: ["female"] } });
-  await put(M.PixelAsset, "main", { pixelId: "demo-pixel", name: "Rongdhonu website (demo)", adAccountId: "demo-000001", enabled: false, lastEventAt: ago(0, 3), diagnostics: [{ level: "info", text: "Demo: purchases are not sent to Meta" }] });
+  await put(M.PixelAsset, "main", { pixelId: "demo-pixel", name: `${SHOP.short} website (demo)`, adAccountId: "demo-000001", enabled: false, lastEventAt: ago(0, 3), diagnostics: [{ level: "info", text: "Demo: purchases are not sent to Meta" }] });
   for (const [i, eventName] of ["Purchase", "Purchase", "Lead", "ViewContent", "Purchase"].entries()) await put(M.ConversionEvent, `e${i}`, { pixelId: "demo-pixel", eventName, eventId: `demo-event-${i}`, orderId: "", status: i === 4 ? "failed" : "sent", error: i === 4 ? "Demo: no consent" : "" }, ago(i));
   const ended = await put(M.Campaign, "pohela", { adAccountId: id("AdAccount:demo"), brandId: brand._id, name: "Puja collection | Sales", objective: "OUTCOME_SALES", status: "ended", effectiveStatus: "ENDED", budget: 900, outcome: "Demo numbers", startAt: ago(55), endAt: ago(35), utm: { source: "facebook", medium: "paid", campaign: "puja" } }, ago(56));
   for (let d = 55; d >= 36; d--) await put(M.InsightSnapshot, `puja:${day(ago(d))}`, { level: "ad", metaId: "demo-puja", campaignId: ended, adId: "demo-puja", adAccountId: "demo-000001", day: day(ago(d)), spend: 860, impressions: 8200 + (d % 7) * 150, reach: 6000, clicks: 140 + (d % 5) * 6, linkClicks: 120, landingViews: 95, purchases: 1 + (d % 3), conversionValue: (1 + (d % 3)) * 2100, currency: "BDT", source: "demo", attribution: "demo numbers", syncedAt: new Date() });
@@ -167,11 +149,11 @@ module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, pr
   await put(M.Experiment, "draft", { name: "Reel vs carousel", hypothesis: "Reels bring cheaper reach", objective: "Reach", kind: "creative", metric: "ctr", status: "draft", variants: [{ label: "Reel", x: 0, n: 0 }, { label: "Carousel", x: 0, n: 0 }] });
 
   /* ---------- leads and CRM ---------- */
-  const form = await put(M.LeadForm, "wholesale", { formId: "demo-form-1", name: "Wholesale enquiry (demo)", pageId: "demo-page", fieldMap: { full_name: "name", phone_number: "phone", city: "district", quantity: "message" }, active: true });
-  await put(M.LeadForm, "size", { formId: "demo-form-2", name: "Size help (demo)", pageId: "demo-page", fieldMap: { full_name: "name", phone_number: "phone" }, active: false });
-  await M.LeadSubmission.updateMany({ organizationId: ORG, source: "facebook", formId: "" }, { formId: "demo-form-1", pageId: "demo-page" });
+  const form = await put(M.LeadForm, "wholesale", { formId: "demo-form-1", name: "Wholesale enquiry (demo)", pageId: SHOP.page, fieldMap: { full_name: "name", phone_number: "phone", city: "district", quantity: "message" }, active: true });
+  await put(M.LeadForm, "size", { formId: "demo-form-2", name: "Size help (demo)", pageId: SHOP.page, fieldMap: { full_name: "name", phone_number: "phone" }, active: false });
+  await M.LeadSubmission.updateMany({ organizationId: ORG, source: "facebook", formId: "" }, { formId: "demo-form-1", pageId: SHOP.page });
   // a second enquiry of the same person: one customer, two submissions
-  await put(M.LeadSubmission, "l1b", { leadId: "demo-l1b", formId: "demo-form-1", pageId: "demo-page", source: "facebook", createdTime: ago(2), data: encrypt(JSON.stringify({ full_name: "Md. Rafiqul Islam", phone_number: "01711200101", city: "Gazipur", quantity: "30 pieces" })), customerId: id("Customer:l1"), campaignId: campaigns.lead, status: "scored", score: 55, intent: "warm", summary: "Asked again, now 30 pieces", confidence: 82, consent: "form" }, ago(2));
+  await put(M.LeadSubmission, "l1b", { leadId: "demo-l1b", formId: "demo-form-1", pageId: SHOP.page, source: "facebook", createdTime: ago(2), data: encrypt(JSON.stringify({ full_name: "Md. Rafiqul Islam", phone_number: "01711200101", city: "Gazipur", quantity: "30 pieces" })), customerId: id("Customer:l1"), campaignId: campaigns.lead, status: "scored", score: 55, intent: "warm", summary: "Asked again, now 30 pieces", confidence: 82, consent: "form" }, ago(2));
   // the same person twice, without a phone: shown under Duplicates for a person to decide
   await put(M.Customer, "dup", { name: "Nasrin Sultana", district: "Rajshahi", stage: "lead", source: "comment", pipelineStage: "new", score: 10, notes: "Wrote a comment, left no number" }, ago(3));
   await put(M.Segment, "dhaka", { name: "Dhaka customers", rules: [{ field: "district", op: "eq", value: "Dhaka" }] });
@@ -183,14 +165,14 @@ module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, pr
   for (const [key, cust, kind, text] of [["n1", "l7", "note", "Wants delivery before 20th"], ["n2", "l7", "call", "Called: asked for 5% more"], ["n3", "l5", "note", "Logo file received by email"]]) await put(M.Activity, key, { customerId: id(`Customer:${cust}`), kind, text, by: users.sales.name }, ago(1));
 
   /* ---------- knowledge ---------- */
-  await put(M.KnowledgeSource, "site", { kind: "website", title: "Rongdhonu website", url: "https://example.com/", status: "ready", lastSyncAt: ago(2), syncEveryHours: 0 });
+  await put(M.KnowledgeSource, "site", { kind: "website", title: `${SHOP.short} website`, url: "https://example.com/", status: "ready", lastSyncAt: ago(2), syncEveryHours: 0 });
   await put(M.KnowledgeSource, "policy", { kind: "text", title: "Delivery and exchange policy", url: "Delivery inside Dhaka takes 1 to 2 days.", status: "ready", lastSyncAt: ago(10), syncEveryHours: 0 });
   const k1 = await put(M.KnowledgeItem, "conf1", { sourceId: id("KnowledgeSource:site"), topic: "refund", title: "Refund time (website)", text: "Refunds are paid within 3 days.", language: "en", status: "pending", extractedAt: ago(2), hash: id("conf1"), conflictWith: [id("KnowledgeItem:conf2")] }, ago(2));
   const k2 = await put(M.KnowledgeItem, "conf2", { sourceId: id("KnowledgeSource:policy"), topic: "refund", title: "Refund time (policy)", text: "Refunds are paid within 7 working days.", language: "en", status: "pending", extractedAt: ago(10), hash: id("conf2"), conflictWith: [id("KnowledgeItem:conf1")] }, ago(10));
   await put(M.KnowledgeConflict, "refund", { topic: "refund", itemIds: [k1, k2], reason: "Different number of days", status: "open" }, ago(2));
   await put(M.KnowledgeItem, "pend2", { topic: "pricing", title: "Gift wrap", text: "Gift wrapping costs 50 taka.", language: "en", status: "pending", extractedAt: ago(1), hash: id("pend2") }, ago(1));
   await put(M.KnowledgeItem, "old", { topic: "pricing", title: "Puja offer", text: "Puja offer: 15% off sarees until October.", language: "en", status: "outdated", extractedAt: ago(60), expiresAt: ago(30), hash: id("old") }, ago(60));
-  if (!(await M.ShopScan.exists({ _id: ORG }))) await M.ShopScan.create({ _id: ORG, status: "ready", step: "", website: "https://example.com/", sources: [{ kind: "page", title: "Rongdhonu Fashion (demo)", url: "" }, { kind: "web", title: "Rongdhonu website", url: "https://example.com/" }], knowledge: "## Delivery\n- Dhaka 1-2 days, outside 3-5 days\n## Payment\n- Cash on delivery, bKash, Nagad", deliveryTime: "Dhaka 1-2 days, outside 3-5 days", returnPolicy: "7 days exchange" });
+  if (!(await M.ShopScan.exists({ _id: ORG }))) await M.ShopScan.create({ _id: ORG, status: "ready", step: "", website: "https://example.com/", sources: [{ kind: "page", title: `${SHOP.name} (demo)`, url: "" }, { kind: "web", title: `${SHOP.short} website`, url: "https://example.com/" }], knowledge: "## Delivery\n- Dhaka 1-2 days, outside 3-5 days\n## Payment\n- Cash on delivery, bKash, Nagad", deliveryTime: "Dhaka 1-2 days, outside 3-5 days", returnPolicy: "7 days exchange" });
 
   /* ---------- catalogue and inventory ---------- */
   await put(M.PriceList, "whole", { name: "Wholesale 2026", kind: "wholesale", rows: [{ productId: P("PJ-101")._id, variantId: null, minQty: 10, price: 1250 }, { productId: P("TS-401")._id, variantId: null, minQty: 20, price: 430 }, { productId: P("SR-202")._id, variantId: null, minQty: 10, price: 1400 }] });
@@ -215,7 +197,7 @@ module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, pr
   await put(M.Batch, "cream1", { ...line("KD-501", 0), batchNo: "KD-2026-09", expiresAt: null, qty: 2 });
   await put(M.Batch, "cream2", { ...line("SR-201", 0), batchNo: "JMD-2026-11", expiresAt: ahead(400), qty: 4 });
   await put(M.Batch, "cream3", { ...line("TP-301", 0), batchNo: "LAWN-26-B", expiresAt: ahead(25), qty: 5 });
-  for (let i = 1; i <= 5; i++) await put(M.SerialNumber, `s${i}`, { ...line("SR-201", i % 3), serial: `JMD-CERT-000${i}`, status: i > 3 ? "sold" : "in_stock", receivedAt: ago(40), ...(i > 3 ? { orderNo: i === 4 ? "RF-100013" : "RF-100015", soldAt: ago(2), warrantyUntil: ahead(180) } : {}) });
+  for (let i = 1; i <= 5; i++) await put(M.SerialNumber, `s${i}`, { ...line("SR-201", i % 3), serial: `JMD-CERT-000${i}`, status: i > 3 ? "sold" : "in_stock", receivedAt: ago(40), ...(i > 3 ? { orderNo: i === 4 ? `${SHOP.prefix}100013` : `${SHOP.prefix}100015`, soldAt: ago(2), warrantyUntil: ahead(180) } : {}) });
   await put(M.Bundle, "combo", { productId: combo, name: "Eid Family Combo", parts: [{ ...line("PJ-102", 0), qty: 1 }, { ...line("TS-401", 0), qty: 2 }] });
   await M.Product.updateOne({ _id: combo, organizationId: ORG }, { description: "One embroidered Eid panjabi and two t-shirts." });
   for (const [key, phone, status] of [["rx1", "01713300201", "pending"], ["rx2", "01914300208", "approved"]]) {
@@ -243,7 +225,7 @@ module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, pr
   await attempt("processing", () => order("o31", ["Shirin Akter", "01717400301", "House 14, Mohammadpur, Dhaka", "Dhaka"], [it("PJ-101", 2)], ["confirmed", "processing"], 1));
   await attempt("partly sent", () => order("o32", ["Delwar Hossain", "01817400302", "Court Road, Jashore Sadar, Jashore", "Jashore"], [it("TS-401", 3), it("SH-402", 2)], ["confirmed", "packed", "partially_fulfilled"], 2));
   await attempt("on hold", () => order("o33", ["Lima Khatun", "01917400303", "Sadar Road, Barishal Sadar, Barishal", "Barishal"], [it("SR-202", 1)], ["on_hold"], 1));
-  await put(M.Order, "draft", { orderNo: "RF-DRAFT-1", status: "draft", stockState: "none", customerName: "Anika Tabassum", phone: "01617400304", address: "Address comes later", items: [{ ...line("TP-301", 1), variantName: P("TP-301").variants[1].name, qty: 1, price: 1850 }], subtotal: 1850, deliveryFee: 80, total: 1930, source: "manual", notes: "Waiting for the address", history: [{ status: "draft", note: "Draft", by: "Demo data", at: ago(0.3) }] }, ago(0.3));
+  await put(M.Order, "draft", { orderNo: `${SHOP.prefix}DRAFT-1`, status: "draft", stockState: "none", customerName: "Anika Tabassum", phone: "01617400304", address: "Address comes later", items: [{ ...line("TP-301", 1), variantName: P("TP-301").variants[1].name, qty: 1, price: 1850 }], subtotal: 1850, deliveryFee: 80, total: 1930, source: "manual", notes: "Waiting for the address", history: [{ status: "draft", note: "Draft", by: "Demo data", at: ago(0.3) }] }, ago(0.3));
   // bKash paid, delivered, sent back, inspected, refund approved
   const back = async (key, who, sku, v, cls, until) => attempt(`return ${key}`, async () => {
     const o = await order(key, who, [it(sku, v)], [], 6, { paymentMethod: "bKash" });
@@ -282,6 +264,17 @@ module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, pr
     await attempt("reconcile", async () => { await payments.reconcile(ORG, { gateway: "bkash", from: ago(30), to: new Date(), rows: [...paid.slice(1).map((p) => ({ ref: p.providerRef, amount: p.amount })), { ref: "BK-UNKNOWN-1", amount: 500 }] }); await payments.reconcile(ORG, { gateway: "nagad", from: ago(30), to: new Date(), rows: (await M.Payment.find({ organizationId: ORG, gateway: "nagad", status: "paid" }).lean()).map((p) => ({ ref: p.providerRef, amount: p.amount })) }); });
   }
   await put(M.TaxRule, "vat", { name: "VAT (included in the price)", percent: 5, inclusive: true, active: true });
+  // with a promotion code and VAT, so discounts and tax show up in the numbers
+  await attempt("promotion", async () => {
+    await order("o40", ["Samira Islam", "01717400311", "House 9, Road 4, Gulshan 1, Dhaka", "Dhaka"], [it("PJ-102", 1)], ["confirmed", "packed", "shipped", "delivered"], 4, { promoCode: "EID10" });
+    await order("o41", ["Anwar Parvez", "01817400312", "Chawkbazar, Chattogram", "Chattogram"], [it("TP-301", 1), it("TS-401", 7)], ["confirmed"], 0.3, { promoCode: "EID10" });
+  });
+  // a tax on top of the price (the VAT above is inside it)
+  await put(M.TaxRule, "gift", { name: "Gift packing VAT", percent: 7.5, category: "gift", inclusive: false, active: true });
+  await M.Product.updateOne({ _id: combo, organizationId: ORG }, { taxCategory: "gift" });
+  await attempt("gift order", () => order("o42", ["Mehedi Hasan", "01917400313", "House 31, Road 8, Uttara, Dhaka", "Dhaka"], [{ productId: combo, variantId: id("variant:CB-601"), qty: 1 }], ["confirmed", "packed", "shipped", "delivered"], 5));
+  await M.Product.updateOne({ organizationId: ORG, sku: "SR-202", "offer.value": { $exists: false } }, { offer: { kind: "percent", value: 10, until: ahead(20) } });
+  await M.Product.updateOne({ organizationId: ORG, sku: "KD-501", lowStockAt: 5 }, { lowStockAt: 12 });
   await put(M.TaxRule, "none", { name: "Export", percent: 0, category: "export", inclusive: false, active: false });
   // the parcels' story
   for (const s of await M.Shipment.find({ organizationId: ORG, trackingNo: /^DEMO-/ }).lean()) {
@@ -312,35 +305,40 @@ module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, pr
     lead: { name: "New lead: task for sales", event: "lead.received", conditions: [], actions: [{ type: "assign_lead", params: {} }], enabled: false },
   })) await put(M.AutomationRule, key, rule);
   await put(M.DeadLetter, "demo", { source: "publish", refId: id("ContentItem:p7"), payload: { demo: true }, error: "Demo: the post \"Flash sale\" could not be published", attempts: 3, status: "open" }, ago(2));
-  await put(M.SubscriptionInvoice, "i1", { number: "SUB-DEMO-1", planKey: "agency", amount: 12000, status: "paid", dueAt: ago(35), paidAt: ago(36), method: "bKash" }, ago(40));
-  await put(M.SubscriptionInvoice, "i2", { number: "SUB-DEMO-2", planKey: "agency", amount: 12000, status: "paid", dueAt: ago(5), paidAt: ago(6), method: "bank" }, ago(10));
+  await put(M.SubscriptionInvoice, "i1", { number: `${SHOP.own ? "MF-" : ""}SUB-DEMO-1`, planKey: "agency", amount: 12000, status: "paid", dueAt: ago(35), paidAt: ago(36), method: "bKash" }, ago(40));
+  await put(M.SubscriptionInvoice, "i2", { number: `${SHOP.own ? "MF-" : ""}SUB-DEMO-2`, planKey: "agency", amount: 12000, status: "paid", dueAt: ago(5), paidAt: ago(6), method: "bank" }, ago(10));
   await M.Organization.updateOne({ _id: ORG }, { plan: "agency", kind: "agency" });
   await M.Subscription.updateOne({ organizationId: ORG, planKey: { $ne: "agency" } }, { planKey: "agency", credits: 25000 });
   await credits.subscription(ORG);
-  for (const [key, kind, amount, balance, task, note, d] of [["g", "grant", 25000, 25000, "", "Plan Agency", 10], ["u1", "use", -2, 24998, "content.caption", "", 3], ["u2", "use", -3, 24995, "content.ad", "", 3], ["u3", "use", -1, 24994, "support.reply", "", 1]]) await put(M.CreditLedger, key, { kind, amount, balance, task, note }, ago(d));
+  if (!SHOP.own) for (const [key, kind, amount, balance, task, note, d] of [["g", "grant", 25000, 25000, "", "Plan Agency", 10], ["u1", "use", -2, 24998, "content.caption", "", 3], ["u2", "use", -3, 24995, "content.ad", "", 3], ["u3", "use", -1, 24994, "support.reply", "", 1]]) await put(M.CreditLedger, key, { kind, amount, balance, task, note }, ago(d));
   // self-hosted and rule based only: the paid expense stays 0
   const TASKS = [["content.caption", "self_hosted", 2], ["support.reply", "self_hosted", 1], ["support.reply", "rules", 0], ["classify.intent", "rules", 0], ["lead.qualify", "self_hosted", 1], ["embed", "self_hosted", 0], ["report.narrative", "self_hosted", 2]];
   for (let i = 0; i < 56; i++) {
     const [task, costType, cost] = TASKS[i % TASKS.length], at = ago((i % 14) + 0.1), hit = i % 9 === 0, own = costType === "self_hosted" && !hit;
     await put(M.AiUsageRecord, `u${i}`, { task, costType, providerKey: own ? "ollama" : "", model: own ? (task === "embed" ? "bge-m3" : "qwen3:4b") : "", inputTokens: own ? 320 + (i * 17) % 300 : 0, outputTokens: own ? 90 + (i * 11) % 120 : 0, ms: own ? 2400 + (i * 137) % 5200 : 3, firstTokenMs: own ? 600 : 0, cache: hit ? "hit" : "miss", success: i % 23 !== 0, error: i % 23 === 0 ? "validation: language" : "", credits: own ? cost : 0, estimatedCost: own ? 0.04 : 0, actualCost: 0, month: at.toISOString().slice(0, 7) }, at);
   }
+  // the platform's webhook numbers of the last 24 hours (handled already, so nothing picks them up again)
+  await M.WebhookEvent.deleteMany({ organizationId: ORG, eventId: /^demo-/, createdAt: { $lt: ago(0.5) } });
+  for (let i = 0; i < 9; i++) if (!(await M.WebhookEvent.exists({ organizationId: ORG, eventId: `demo-${i}` }))) await M.WebhookEvent.create({ organizationId: ORG, provider: i % 3 ? "meta" : "payments", eventId: `demo-${i}`, signatureOk: i !== 8, payload: { demo: true }, status: "done" });
   for (const [i, [title, message, view]] of [["🛒 New order", "Rezaul Karim ordered a shirt", "orders"], ["⚠️ Low stock", "Kids Frock · S / Red: 2 left", "stock"], ["💬 A customer waits", "Lubna Akter: late delivery", "inbox"], ["✅ Report is ready", "Weekly marketing report", "analytics"]].entries()) await put(M.Notification, `n${i}`, { title, message, view, read: i > 2 }, ago(i * 0.3));
   if (!(await M.ExportJob.exists({ organizationId: ORG }))) for (const kind of ["orders", "customers"].filter((k) => governance.KINDS[k])) await attempt(`export ${kind}`, () => governance.startExport(ORG, { kind, format: "xlsx" }, users.owner));
   await put(M.DeletionRequest, "d1", { subject: "customer", subjectRef: "0171…", source: "shop", status: "done", doneAt: ago(12), note: "Demo request" }, ago(13));
-  for (const u of Object.values(users)) await put(M.NotificationPreference, `np-${u.id}`, { userId: u.id, channels: { in_app: true, email: true, push: true, whatsapp: false }, quietFrom: "23:00", quietTo: "07:00" });
+  for (const u of Object.values(users)) if (!(await M.NotificationPreference.exists({ organizationId: ORG, userId: u.id }))) await put(M.NotificationPreference, `np-${u.id}`, { userId: u.id, channels: { in_app: true, email: true, push: true, whatsapp: false }, quietFrom: "23:00", quietTo: "07:00" });
 
   /* ---------- agency: two client workspaces with their own data ---------- */
-  for (const [key, name, spend, label] of [["nokshi", "Nokshi Kantha House", 900, "Nokshi Crafts Ltd."], ["spice", "Chattogram Spice Co.", 600, "CSC Foods"]]) {
+  for (const [key, name, spend, label] of SHOP.clients) {
     const org = id(`client:${key}`);
     if (!(await M.Organization.exists({ _id: org }))) await runTenant(org, () => M.Organization.create({ _id: org, name, agencyOrgId: ORG, plan: "agency", onboarded: true, approvals: { content: true, adActivation: true, adChange: true } }));
-    await put(M.ClientWorkspace, key, { clientOrgId: org, name, billingLabel: label, managers: [users.owner.id, users.manager.id], whiteLabel: key === "nokshi" ? { name: "Rongdhonu Agency", color: "#c2185b" } : {} }, ago(30));
+    const logoUrl = await art.logo(`client-${key}`, name);
+    await runTenant(org, () => M.Organization.updateOne({ _id: org, logoUrl: "" }, { logoUrl }));
+    await put(M.ClientWorkspace, key, { clientOrgId: org, name, billingLabel: label, managers: [users.owner.id, users.manager.id], whiteLabel: key === SHOP.clients[0][0] ? { name: `${SHOP.short} Agency`, color: SHOP.colors.primary } : {} }, ago(30));
     await runTenant(org, async () => {
       const inClient = (model, k, doc, at) => put(model, `${key}:${k}`, { ...doc, organizationId: org }, at);
       await startShop(org, name);
       for (const [n, u] of [["o", users.owner], ["m", users.manager]]) await inClient(M.Membership, `mem-${n}`, { userId: u.id, role: "agency_manager" });
       const camp = await inClient(M.Campaign, "c", { adAccountId: "demo", name: `${name} | Sales`, objective: "OUTCOME_SALES", status: "active", budget: spend, outcome: "Demo numbers", startAt: ago(20) }, ago(20));
       for (let d = 20; d >= 1; d--) await inClient(M.InsightSnapshot, day(ago(d)), { level: "ad", metaId: `demo-${key}`, campaignId: camp, adId: `demo-${key}`, adAccountId: `demo-${key}`, day: day(ago(d)), spend, impressions: spend * 9, reach: spend * 6, clicks: Math.round(spend / 6), linkClicks: Math.round(spend / 7), leads: 3 + (d % 4), purchases: 1 + (d % 2), conversionValue: (1 + (d % 2)) * spend * 2.2, currency: "BDT", source: "demo", syncedAt: new Date() });
-      for (let i = 0; i < 4; i++) await inClient(M.Order, `o${i}`, { orderNo: `CL-${100 + i}`, status: ["delivered", "delivered", "shipped", "confirmed"][i], stockState: "none", customerName: ["Salma Akter", "Rubel Mia", "Jesmin Ara", "Kabir Hossain"][i], phone: `0171850040${i}`, address: "House 4, Road 2, Dhaka", district: "Dhaka", items: [{ name: key === "spice" ? "Masala gift box" : "Nokshi bed cover", qty: 1, price: 1800 }], subtotal: 1800, deliveryFee: 80, total: 1880, history: [{ status: "confirmed", by: "Demo data", at: ago(i + 1) }] }, ago(i + 1));
+      for (let i = 0; i < 4; i++) await inClient(M.Order, `o${i}`, { orderNo: `CL-${100 + i}`, status: ["delivered", "delivered", "shipped", "confirmed"][i], stockState: "none", customerName: ["Salma Akter", "Rubel Mia", "Jesmin Ara", "Kabir Hossain"][i], phone: `0171850040${i}`, address: "House 4, Road 2, Dhaka", district: "Dhaka", items: [{ name: { spice: "Masala gift box", tea: "Seven-layer tea box", leather: "Leather wallet" }[key] || "Nokshi bed cover", qty: 1, price: 1800 }], subtotal: 1800, deliveryFee: 80, total: 1880, history: [{ status: "confirmed", by: "Demo data", at: ago(i + 1) }] }, ago(i + 1));
       await inClient(M.Approval, "a", { kind: "content", refId: id(`${key}:post`), title: "Post: Weekend offer", summary: "Waits for the client", requestedByName: users.manager.name, requestedBy: users.manager.id, client: true, needs: "content.approve" }, ago(1));
       for (const [n, action, summary] of [["l1", "content.submitted", "Post: Weekend offer"], ["l2", "campaign.active", `${name} | Sales`]]) await inClient(M.AuditLog, n, { actorName: users.manager.name, actorId: users.manager.id, action, entity: "ContentItem", summary }, ago(1));
       await inClient(M.ContentItem, "p", { title: "Weekend offer", text: "এই শুক্রবার বিশেষ অফার।", status: "Draft" }, ago(1));
@@ -349,5 +347,7 @@ module.exports = async function pages({ ORG, put, id, ago, ahead, day, users, pr
   for (const phone of await M.Order.distinct("phone", { organizationId: ORG })) await crm.recount(ORG, phone).catch(() => {});
   await crm.refreshSegments(ORG);
   void form;
+  // making orders told people about each one: the bell keeps the demo notes only
+  await M.Notification.updateMany({ organizationId: ORG, read: false, createdAt: { $gte: startedAt }, _id: { $nin: [0, 1, 2].map((i) => id(`Notification:n${i}`)) } }, { read: true });
   return tasks;
 };

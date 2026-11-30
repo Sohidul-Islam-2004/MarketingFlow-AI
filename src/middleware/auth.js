@@ -71,7 +71,7 @@ async function currentUser(req) {
     const isAdmin = isAdminEmail(user.email);
     const who = {
       sessionId: id, mfaAt: session.mfaAt, mfaPending: !!session.mfaPending,
-      user: { id: user._id, name: user.name, email: user.email, isAdmin, mfaOn: !!user.mfaOn, language: user.language || org?.uiLanguage || "en" },
+      user: { id: user._id, name: user.name, email: user.email, avatar: user.avatar || "", isAdmin, mfaOn: !!user.mfaOn, language: user.language || org?.uiLanguage || "en" },
       org: session.organizationId, homeOrg: user.organizationId, orgName: org?.name, orgKind: org?.kind || "business", agencyOrgId: org?.agencyOrgId || null, onboarded: !!org?.onboarded,
       ...access,
       blocked: isAdmin ? null : blockedReason(org), // "suspended" | "expired" | null

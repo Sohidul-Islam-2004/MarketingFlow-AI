@@ -52,7 +52,7 @@ async function draw(root) {
         const dayPosts = posts.filter((p) => p.scheduledAt && ymd(p.scheduledAt) === key).sort((a, b) => new Date(a.scheduledAt) - new Date(b.scheduledAt));
         return `<div class="cal-day ${d.getMonth() !== month.getMonth() ? "other" : ""} ${key === today ? "today" : ""}" data-day="${key}">
           <div class="row between"><b>${d.getDate()}</b><button class="btn sm light" style="padding:0 6px" data-action="add" data-day="${key}">+</button></div>
-          ${dayPosts.map((p) => `<div class="cal-post ${p.status.split(" ")[0]}" draggable="true" data-action="open" data-id="${p._id}" title="${esc(p.status)}">${new Date(p.scheduledAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} ${esc(p.title || p.text.slice(0, 30))}</div>`).join("")}
+          ${dayPosts.map((p) => `<div class="cal-post ${p.status.split(" ")[0]}" draggable="true" data-action="open" data-id="${p._id}" title="${esc(p.status)}">${p.assetIds?.[0] ? `<img src="/api/creative/assets/${p.assetIds[0]}/file" alt="" loading="lazy">` : ""}${new Date(p.scheduledAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" })} ${esc(p.title || p.text.slice(0, 30))}</div>`).join("")}
         </div>`;
       }).join("")}
     </div></div>

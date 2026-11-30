@@ -18,12 +18,17 @@ function show(d) {
     ${d.missing.length ? `<div class="note mt">❓ ${d.missing.map(esc).join("<br>")}</div>` : ""}${body}<p class="small muted mt">${t("Sources")}: ${esc(d.sources.join(", "))}</p>`);
 }
 
+const textOf = (r) => (r.text.caption || r.text.text || r.text.hook || r.text.description || r.text.variants?.[0]?.primaryText || "").slice(0, 140);
+
 async function write(box) {
   const [products, offers, brands] = await Promise.all([get("/api/products").catch(() => []), get("/api/brand/offers").catch(() => []), get("/api/brand/brands").catch(() => [])]);
   const fields = [{ name: "kind", label: "What", type: "select", options: KINDS, half: true, nullable: false }, { name: "platform", label: "Platform", type: "select", options: ["Facebook", "Instagram"], half: true, nullable: false }, { name: "language", label: "Language", type: "select", options: LANG, half: true, nullable: false }, { name: "length", label: "Length", type: "select", options: ["short", "medium", "long"], value: "medium", half: true, nullable: false }, { name: "brandId", label: "Brand", type: "select", options: brands.map((b) => [b._id, b.name]), half: true }, { name: "offerId", label: "Approved offer", type: "select", options: [["", "–"], ...offers.filter((o) => o.status === "approved").map((o) => [o._id, o.name])], half: true }, { name: "productIds", label: "Products", type: "multi", options: products.slice(0, 60).map((x) => [x._id, x.name]) }, { name: "topic", label: "About", placeholder: "e.g. winter collection arrived" }, { name: "goal", label: "Goal", half: true }, { name: "cta", label: "Call to action", half: true }, { name: "tone", label: "Tone", half: true }, { name: "instruction", label: "Rewrite instruction", half: true }, { name: "text", label: "Text to rewrite / translate", type: "textarea", rows: 3 }];
   box.innerHTML = head("AI Content Studio", "Only your approved products, prices and offers are used. Nothing is invented.") + `<div class="split">${card("", `<form>${form(fields)}<button class="btn full mt" data-action="go">✨ ${t("Generate")}</button></form>`)}<div id="out"></div></div>`;
   let last;
   const out = box.querySelector("#out");
+  // until something new is written: the latest texts
+  const recent = await get("/api/marketing/variants").catch(() => []);
+  if (recent.length) out.innerHTML = card("Latest texts", table([["When", (r) => when(r.createdAt)], ["Kind", (r) => `${esc(r.kind)}<div class="small muted">${esc(r.platform)} · ${esc(r.language)}</div>`], ["Text", (r) => `<span class="clip">${esc(textOf(r))}</span>`], ["Model", (r) => esc(r.model)]], recent.slice(0, 8)));
   const go = async (fresh) => {
     const input = { ...readFields(readForm(box.querySelector("form")), fields), fresh };
     out.innerHTML = card("", `<span class="spin"></span> ${t("The self-hosted AI is writing…")}`);
@@ -67,5 +72,5 @@ async function strategy(box) {
 
 async function texts(box) {
   const rows = await get("/api/marketing/variants");
-  box.innerHTML = head("All texts") + card("", table([["When", (r) => when(r.createdAt)], ["Kind", (r) => `${esc(r.kind)} · ${esc(r.platform)} · ${esc(r.language)}`], ["Text", (r) => esc((r.text.caption || r.text.text || r.text.hook || r.text.description || r.text.variants?.[0]?.primaryText || "").slice(0, 140))], ["Model", (r) => esc(r.model)], ["Review", (r) => (r.needsReview ? pill("needs review", "red") : r.reviewedBy ? pill(`checked by ${r.reviewedBy}`, "green") : "")]], rows));
+  box.innerHTML = head("All texts") + card("", table([["When", (r) => when(r.createdAt)], ["Kind", (r) => `${esc(r.kind)} · ${esc(r.platform)} · ${esc(r.language)}`], ["Text", (r) => esc(textOf(r))], ["Model", (r) => esc(r.model)], ["Review", (r) => (r.needsReview ? pill("needs review", "red") : r.reviewedBy ? pill(`checked by ${r.reviewedBy}`, "green") : "")]], rows));
 }

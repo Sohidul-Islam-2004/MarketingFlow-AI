@@ -9,6 +9,7 @@ import { $, esc, icon, toast, openModal, dateTime, loading } from "./ui.js";
 import { applyTheme } from "./theme.js";
 import { startAlerts, drawAlertsBox } from "./alerts.js";
 import { t, setLanguage, language } from "./i18n.js";
+import { enter } from "./motion.js";
 
 applyTheme(); // the shop's colours (Setup → Look), before anything is drawn
 
@@ -254,6 +255,7 @@ async function showPage() {
     const [file, name] = MODULES[page] || [page, "render"];
     const module = await import(isPhone() && PHONE_SCREENS[page] ? `./mobile/${PHONE_SCREENS[page]}.js` : `./pages/${file}.js`);
     if (id === renderId) await module[name](root, currentParams());
+    if (id === renderId) enter(root);
   } catch (e) {
     if (id !== renderId) return;
     root.innerHTML = `<div class="card"><b>Couldn't load this page</b><p class="muted">${esc(e.message)}</p><button class="btn light mt" id="retry">Try again</button></div>`;
@@ -301,7 +303,7 @@ window.addEventListener("hashchange", showPage);
   $("#auth").classList.add("hidden");
   $("#app").classList.remove("hidden");
   $("#logo").innerHTML = icon("send");
-  $("#meAvatar").textContent = me.user.name[0].toUpperCase();
+  if (me.user.avatar) $("#meAvatar").innerHTML = `<img src="${esc(me.user.avatar)}" alt="">`; else $("#meAvatar").textContent = me.user.name[0].toUpperCase();
   $("#meName").textContent = me.user.name;
   $("#meBusiness").textContent = me.business;
   $("#logout").innerHTML = icon("logout");

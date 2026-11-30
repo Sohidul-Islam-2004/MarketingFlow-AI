@@ -2,9 +2,10 @@
 //   resource(root, { title, api, columns, fields, actions })  = list + add + edit + delete
 //   form(fields, values) / readFields(data, fields)           = a form from a list of fields
 import { get, post, put, del } from "./api.js";
-import { esc, num, taka, table, empty, openModal, confirmBox, toast, options, onAction as listen, pill, dateTime, $ } from "./ui.js";
+import { loading, withFace, esc, num, taka, table, empty, openModal, confirmBox, toast, options, onAction as listen, pill, dateTime, $ } from "./ui.js";
 import { t } from "./i18n.js";
 import { session } from "./app.js";
+import { enter } from "./motion.js";
 
 // Pages draw themselves again: a box keeps one listener, the newest handlers win
 const bound = new WeakMap();
@@ -98,8 +99,8 @@ export async function tabs(root, list, start) {
     root.querySelectorAll(".tab").forEach((b) => b.classList.toggle("on", b.dataset.tab === id));
     const box = document.createElement("div");
     root.querySelector(".tab-box").replaceChildren(box);
-    box.innerHTML = `<div class="loading"><span class="spin"></span></div>`;
-    try { await usable.find((x) => x[0] === id)[2](box); } catch (e) { box.innerHTML = card("", empty(t("Couldn't load this"), e.message)); }
+    box.innerHTML = loading();
+    try { await usable.find((x) => x[0] === id)[2](box); if (id === open) enter(box); } catch (e) { box.innerHTML = card("", empty(t("Couldn't load this"), e.message)); }
   };
   root.querySelector(".tabs").addEventListener("click", (e) => { const b = e.target.closest("[data-tab]"); if (b) show(b.dataset.tab); });
   if (open) await show(open); else root.innerHTML = empty(t("No access"), t("Your role doesn't include this page"));
@@ -123,4 +124,5 @@ export async function upload(url, file, extra = {}) {
   if (!res.ok) throw new Error(data.error || "Upload failed");
   return data;
 }
-export { get, post, put, del, esc, num, taka, table, empty, openModal, confirmBox, toast, options, pill, dateTime, $, t };
+export const shot = (id) => `/api/creative/assets/${esc(id)}/file`; // a library picture
+export { withFace, get, post, put, del, esc, num, taka, table, empty, openModal, confirmBox, toast, options, pill, dateTime, $, t };

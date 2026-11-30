@@ -103,7 +103,11 @@ export function confirmBox(text, yesLabel = "Yes", danger = true) {
 }
 
 // Shown while a page or list is loading
-export const loading = (text = "Loading…") => `<div class="loading"><span class="spin"></span>${esc(text)}</div>`;
+// Grey shapes in the form of a page, with the words for screen readers
+export const loading = (text = "Loading…") => `<div class="skeleton" role="status" aria-busy="true"><span class="sr-only">${esc(text)}</span><i class="sk-title"></i><div class="sk-row"><i></i><i></i><i></i><i></i></div><i class="sk-box"></i></div>`;
+// A small round picture; without one, the first letter
+export const face = (url, name) => `<span class="pic-face">${url ? `<img src="${esc(url)}" alt="" loading="lazy">` : esc(String(name || "?").trim()[0] || "?").toUpperCase()}</span>`;
+export const withFace = (url, name, html) => `<div class="prod-cell">${face(url, name)}<div>${html}</div></div>`;
 
 // Search-as-you-type for pages that redraw themselves: boxes with data-filter="q" update filters.q,
 // the page is redrawn a moment after the last key, and the cursor stays in the box.

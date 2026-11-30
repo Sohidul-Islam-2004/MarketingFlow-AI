@@ -68,7 +68,7 @@ workspaces.post("/switch", handle(async (req, res) => {
 const team = express.Router();
 team.get("/", handle(async (req, res) => {
   const members = await M.Membership.find({ organizationId: req.org }).lean();
-  const users = await runSystem(() => M.User.find({ $or: [{ _id: { $in: members.map((m) => m.userId) } }, { organizationId: req.org }] }).select("name email organizationId lastLoginAt mfaOn").lean());
+  const users = await runSystem(() => M.User.find({ $or: [{ _id: { $in: members.map((m) => m.userId) } }, { organizationId: req.org }] }).select("name email avatar organizationId lastLoginAt mfaOn").lean());
   const [roles, branches, brands, accounts] = await Promise.all([M.Role.find({ organizationId: req.org }).lean(), M.Branch.find({ organizationId: req.org }).lean(), M.Brand.find({ organizationId: req.org }).select("name").lean(), M.SocialAccount.find({ organizationId: req.org }).select("accountName platform").lean()]);
   res.json({ members: users.map((u) => ({ ...u, ...(members.find((m) => m.userId === u._id) || { role: "owner", status: "active" }), userId: u._id, owner: !members.some((m) => m.userId === u._id) })), builtin: Object.entries(ROLES).filter(([k]) => k !== "owner").map(([key, r]) => ({ key, name: r.name, permissions: r.permissions })), roles, catalogue: MODULES, branches, brands, accounts });
 }));
@@ -131,11 +131,11 @@ async function ownClient(req, id) {
 agency.get("/clients", handle(async (req, res) => {
   const rows = (await M.ClientWorkspace.find({ organizationId: req.org }).lean()).filter((c) => can(req, "*") || c.managers.includes(req.user.id) || c.reviewers.includes(req.user.id));
   const metrics = require("../services/metrics2");
-  const out = [];
+  const out = [], logos = await runSystem(() => M.Organization.find({ _id: { $in: rows.map((c) => c.clientOrgId) } }).select("logoUrl").lean());
   for (const c of rows) {
     const p = metrics.period(30);
     const [ads, sales, health, waiting] = await runTenant(c.clientOrgId, () => Promise.all([metrics.paid(c.clientOrgId, p), metrics.sales(c.clientOrgId, p), social.health(c.clientOrgId), M.Approval.countDocuments({ organizationId: c.clientOrgId, status: "pending" })]));
-    out.push({ ...c, spend: ads[0]?.spend || 0, leads: ads[0]?.leads || 0, roas: ads[0]?.roas ?? null, orders: sales.orders, revenue: sales.revenue, waiting, problems: [...health.pages, ...health.adAccounts, ...health.whatsapp].filter((x) => x.state !== "Connected").length });
+    out.push({ ...c, logoUrl: logos.find((o) => o._id === c.clientOrgId)?.logoUrl || "", spend: ads[0]?.spend || 0, leads: ads[0]?.leads || 0, roas: ads[0]?.roas ?? null, orders: sales.orders, revenue: sales.revenue, waiting, problems: [...health.pages, ...health.adAccounts, ...health.whatsapp].filter((x) => x.state !== "Connected").length });
   }
   const o = await M.Organization.findById(req.org).select("kind").lean();
   res.json({ kind: o?.kind, rows: out });

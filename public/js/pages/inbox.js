@@ -65,6 +65,9 @@ export async function render(root, params) {
   root.addEventListener("keydown", (e) => { if (e.target.id === "replyBox" && e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendReply().catch((err) => toast(err.message, true)); } });
 
   await refreshAll();
+  // computer: a chat is open right away. One that was read already, because opening marks a chat as read
+  const first = !state.openId && !params.simulate && innerWidth > 800 && $("#chatList .chat-row:not(.unread)");
+  if (first) { state.openId = first.dataset.id; await refreshAll(); }
   if (params.simulate) startSimulator();
   const timer = setInterval(() => {
     if (!root.isConnected) return clearInterval(timer);

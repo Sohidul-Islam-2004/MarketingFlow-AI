@@ -12,8 +12,8 @@ const mongo = (js) => execFileSync("docker", ["exec", MONGO, "mongosh", "--quiet
 function shop(label) {
   const s = { run: Date.now().toString(36), cookie: "", org: "" };
   s.call = async (method, url, body) => {
-    const go = () => fetch(BASE + url, { method, headers: { "Content-Type": "application/json", Cookie: s.cookie }, body: body ? JSON.stringify(body) : undefined });
-    // while we wait, a kept-alive connection may just be closing: a question may be asked again
+    const go = () => fetch(BASE + url, { method, headers: { "Content-Type": "application/json", Connection: "close", Cookie: s.cookie }, body: body ? JSON.stringify(body) : undefined });
+    // the tests wait for minutes, a kept connection would be closed by then: every call has its own
     const res = await go().catch((e) => { if (e.cause?.code !== "ECONNRESET" || method !== "GET") throw e; return go(); });
     if (res.headers.get("set-cookie")) s.cookie = res.headers.get("set-cookie").split(";")[0];
     const json = await res.json().catch(() => ({}));

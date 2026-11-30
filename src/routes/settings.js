@@ -11,7 +11,7 @@ const crypto = require("crypto");
 const { PUBLIC_BASE_URL } = require("../config");
 
 router.get("/", handle(async (req, res) => {
-  const o = await Organization.findById(req.org).lean();
+  const o = (await Organization.findById(req.org)).toObject(); // toObject: a workspace saved before a setting existed shows its default
   res.json({
     profile: { name: o.name, phone: o.phone, logoUrl: o.logoUrl, returnPolicy: o.returnPolicy, orderPrefix: o.orderPrefix },
     ai: { enabled: true, autoConfirm: true, tone: "friendly", handoffBelow: 60, knowledge: "", deliveryTime: "", handoffMessage: "", followUp: true, introOn: true, introText: "", ...(o.ai || {}), defaultIntro: DEFAULT_INTRO, ready: aiReady() },

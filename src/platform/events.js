@@ -57,7 +57,7 @@ async function dispatch({ org, id }, job) {
     try {
       const body = JSON.stringify({ workflow: run.workflowKey, executionId: run._id, tenantId: org, event: run.event, payload: run.payload, steps: def?.steps || [] });
       const ts = String(Date.now());
-      const res = await fetch(N8N.WEBHOOK_URL, { method: "POST", headers: { "Content-Type": "application/json", "X-MF-Timestamp": ts, "X-MF-Signature": sign(N8N.TRIGGER_SECRET, ts, body) }, body, signal: AbortSignal.timeout(10000) });
+      const res = await fetch(N8N.WEBHOOK_URL, { method: "POST", headers: { "Content-Type": "application/json", Connection: "close", "X-MF-Timestamp": ts, "X-MF-Signature": sign(N8N.TRIGGER_SECRET, ts, body) }, body, signal: AbortSignal.timeout(10000) });
       if (!res.ok) throw new Error(`n8n answered ${res.status}`);
       Object.assign(run, { status: "sent", engine: "n8n", error: "" });
       await run.save();
