@@ -6,6 +6,7 @@
 // Scopes the app needs: read_products, read_inventory, write_orders.
 // link = { url, key, secret, token, tokenUntil } (already decrypted). A new token is put on link (link.tokenChanged).
 
+const { safeFetch } = require("../../lib/web");
 const API_VERSION = process.env.SHOPIFY_API_VERSION || "2026-10";
 const num = (x) => (x === "" || x == null || !Number.isFinite(Number(x)) ? null : Math.round(Number(x)));
 
@@ -21,7 +22,7 @@ const baseOf = (link) => process.env.SHOPIFY_BASE_URL || `https://${shopOf(link)
 async function token(link) {
   if (!link.secret) return link.key; // a ready token from an old custom app
   if (link.token && link.tokenUntil && new Date(link.tokenUntil).getTime() > Date.now() + 10 * 60e3) return link.token;
-  const res = await fetch(`${baseOf(link)}/admin/oauth/access_token`, {
+  const res = await safeFetch(`${baseOf(link)}/admin/oauth/access_token`, {
     method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "client_credentials", client_id: link.key, client_secret: link.secret }),
     signal: AbortSignal.timeout(20000),
@@ -39,7 +40,7 @@ async function token(link) {
 
 async function gql(link, query, variables = {}) {
   const t = await token(link);
-  const res = await fetch(`${baseOf(link)}/admin/api/${API_VERSION}/graphql.json`, {
+  const res = await safeFetch(`${baseOf(link)}/admin/api/${API_VERSION}/graphql.json`, {
     method: "POST", headers: { "Content-Type": "application/json", "X-Shopify-Access-Token": t },
     body: JSON.stringify({ query, variables }), signal: AbortSignal.timeout(30000),
   }).catch((e) => { throw new Error(`Could not reach Shopify (${e.message})`); });

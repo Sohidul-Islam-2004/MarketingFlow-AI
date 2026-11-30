@@ -5,6 +5,7 @@
 //   ordersUrl -> confirmed orders are POSTed there as JSON (ORDER_EXAMPLE)
 // link = { url, key, ordersUrl } (already decrypted)
 
+const { safeFetch } = require("../../lib/web");
 const FEED_EXAMPLE = {
   products: [
     {
@@ -139,7 +140,7 @@ function toProduct(o, base) {
 async function getJson(link, url) {
   const headers = { Accept: "application/json" };
   if (link.key) { headers.Authorization = `Bearer ${link.key}`; headers["X-API-Key"] = link.key; }
-  const res = await fetch(url, { headers, signal: AbortSignal.timeout(30000) }).catch((e) => { throw new Error(`Could not reach the link (${e.message})`); });
+  const res = await safeFetch(url, { headers, signal: AbortSignal.timeout(30000) }).catch((e) => { throw new Error(`Could not reach the link (${e.message})`); });
   if (res.status === 401 || res.status === 403) throw new Error("The website said no (it needs the right key)");
   if (!res.ok) throw new Error(`The link answered ${res.status} (check it in a browser)`);
   const body = await res.text();
@@ -181,7 +182,7 @@ async function createOrder(link, order, lines) {
   };
   const headers = { "Content-Type": "application/json", Accept: "application/json" };
   if (link.key) { headers.Authorization = `Bearer ${link.key}`; headers["X-API-Key"] = link.key; }
-  const res = await fetch(link.ordersUrl, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) }).catch((e) => { throw new Error(`Could not reach the order link (${e.message})`); });
+  const res = await safeFetch(link.ordersUrl, { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(30000) }).catch((e) => { throw new Error(`Could not reach the order link (${e.message})`); });
   const j = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(`The order link answered ${res.status}${j.message || j.error ? `: ${j.message || j.error}` : ""}`);
   return String(pick(j, ["orderNo", "order_number", "number", "id", "_id", "orderId", "data.id"]) ?? order.orderNo);

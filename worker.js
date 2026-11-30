@@ -19,4 +19,5 @@ connectDB()
   })
   .catch((e) => { console.error("❌ Worker could not start:", e.message); process.exit(1); });
 
+process.on("unhandledRejection", (e) => console.error("unhandled:", e)); // logged; the worker goes on
 for (const s of ["SIGTERM", "SIGINT"]) process.on(s, async () => { await queue.stop().catch(() => {}); process.exit(0); });

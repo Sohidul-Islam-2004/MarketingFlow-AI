@@ -7,7 +7,31 @@
 | Documented alternative (BullMQ, no n8n) | **Ready and tested.** This document is the record. |
 | Written confirmation from n8n | **Not obtained.** The request below has not been sent. |
 
-**What this means.** Production with `ORCHESTRATION_ENGINE=bullmq` uses no n8n, so no n8n licence is needed. Production with `ORCHESTRATION_ENGINE=n8n` (the default of the development stack) must wait for n8n's written answer. This is an engineering document, not legal advice.
+This is an engineering document, not legal advice.
+
+## Go-live: two options
+
+| | Option A: `ORCHESTRATION_ENGINE=bullmq` | Option B: `ORCHESTRATION_ENGINE=n8n` |
+|---|---|---|
+| Status | **Active default** | Optional, fully supported |
+| n8n | not started, not called | queue mode with worker (section 3) |
+| n8n licence | not needed: no n8n runs, so no restriction of its licence applies | written confirmation from license@n8n.io, or a commercial agreement, **before production** |
+| Go-live | nothing to wait for on the n8n side | after the answer |
+| Tests | section 2 | section 3 |
+
+**Option A checklist**
+- [ ] `.env` says `ORCHESTRATION_ENGINE=bullmq` and, below it, `COMPOSE_PROFILES=${ORCHESTRATION_ENGINE}`
+- [ ] `docker exec mf2-web printenv ORCHESTRATION_ENGINE` prints `bullmq`; `docker ps --filter name=mf2-n8n` is empty
+- [ ] No other n8n is used commercially for the product
+
+**Option B checklist**
+- [ ] Fill in the brackets of the letter ([section 4](#4-letter-to-n8n-ready-to-send)) and send it to license@n8n.io with the attachments
+- [ ] File the answer here: date, name, reference, conditions. Budget a licence if they ask for one
+- [ ] Only then set `ORCHESTRATION_ENGINE=n8n` in the production `.env` and start again (see Switch)
+- [ ] Make the owner account at http://localhost:5679 right after the first start; keep the editor private
+- [ ] Check again after every n8n upgrade: the licence text and the `.ee.` features in use
+
+No answer, or no: stay on option A. The other go-live checks are in [OPERATIONS.md](OPERATIONS.md).
 
 ## 1. The licence
 
@@ -45,19 +69,21 @@ Code: `src/platform/events.js` (dispatch, advance, recoverRuns, stepOnce), `src/
 
 ### Switch
 
+One setting in `.env`. It also decides if Docker starts the n8n containers (`COMPOSE_PROFILES` takes its value).
+
 ```bash
-# without n8n: no n8n container is created
-docker compose -p marketingflow-ai-v2 -f docker-compose.yml -f docker-compose.bullmq.yml up -d
-docker rm -f mf2-n8n mf2-n8n-worker mf2-n8n-init mf2-n8n-postgres     # if they were running; the volumes stay
-# back to n8n
+# to n8n: ORCHESTRATION_ENGINE=n8n
 docker compose -p marketingflow-ai-v2 up -d
+# to bullmq: ORCHESTRATION_ENGINE=bullmq. n8n containers that still run are removed by hand; their volumes stay
+docker compose -p marketingflow-ai-v2 up -d
+docker rm -f mf2-n8n mf2-n8n-worker mf2-n8n-init mf2-n8n-postgres
 ```
 
-Outside Docker: `ORCHESTRATION_ENGINE=bullmq` in `.env`. Another value than `n8n` or `bullmq` stops the start with an error. Runs that n8n had not finished are taken over by `recover runs`.
+Nothing set means `bullmq`; another value than `n8n` or `bullmq` stops the start with an error. Runs that n8n had not finished are taken over by `recover runs`.
 
 ### Evidence
 
-`npm run test:bullmq` on 2026-11-30, no n8n container of this stack running, `N8N_WEBHOOK_URL` empty:
+`npm run test:bullmq` on 2026-11-30, no n8n container of this stack running, no n8n address in the app:
 
 | Test (`tests/bullmq.test.js`) | Result |
 |---|---|
@@ -79,7 +105,7 @@ Not covered: live Meta, WhatsApp, payment and courier accounts (the same in both
 
 ## 3. WF-03: n8n in queue mode
 
-`docker compose -p marketingflow-ai-v2 up -d` starts `mf2-n8n` (editor, timers, webhooks), `mf2-n8n-worker` (runs the executions, 10 at once), `mf2-n8n-postgres` and, once, `mf2-n8n-init` (credentials from `.env`, workflow import, publish).
+With `ORCHESTRATION_ENGINE=n8n`, `docker compose -p marketingflow-ai-v2 up -d` also starts `mf2-n8n` (editor, timers, webhooks), `mf2-n8n-worker` (runs the executions, 10 at once), `mf2-n8n-postgres` and, once, `mf2-n8n-init` (credentials from `.env`, workflow import, publish).
 
 - `EXECUTIONS_MODE=queue`, Redis database 2, `OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS=true`, one `N8N_ENCRYPTION_KEY`, one `n8n_data` volume.
 - Own network `flow`: n8n can't reach MongoDB, MinIO or the AI servers, only the app, Redis and its own database.
@@ -122,9 +148,3 @@ Fill in the brackets. Send it from a company address; keep the answer next to th
 > [Company], [address], [phone], [e-mail]
 
 Attach: `n8n/MarketingFlow-AI-V2.json` (no secrets inside), sections 2 and 3 of this file.
-
-## 5. Before production
-
-- [ ] Choose: `bullmq` (no n8n licence needed; check that no n8n container runs) or `n8n` (send the letter, wait for the answer, budget a licence).
-- [ ] File the answer here: date, name, reference, conditions.
-- [ ] Check again after every n8n upgrade: the licence text and the `.ee.` features in use.

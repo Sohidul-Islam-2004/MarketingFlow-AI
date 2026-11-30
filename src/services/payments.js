@@ -238,8 +238,10 @@ async function processRefund(org, refundId, by) {
   if (!refund) throw fail(409, "This refund is already being processed");
   const pays = await Payment.find({ organizationId: org, orderId: refund.orderId, status: "paid" }).sort({ amount: -1 }).lean();
   try {
-    let left = refund.amount;
-    const refs = [];
+    // A gateway may have paid a part back before another one failed: only the rest is sent when it is tried again
+    let left = M.sub(refund.amount, refund.done || 0);
+    const refs = [refund.providerRef].filter(Boolean);
+    if (M.cmp(pays.reduce((s, p) => M.add(s, M.sub(p.amount, p.refunded || 0)), 0), left) < 0) throw fail(400, "Not enough verified payments to refund");
     for (const p of pays) {
       const part = M.clamp(left, 0, M.sub(p.amount, p.refunded || 0));
       if (M.cmp(part, 0) <= 0) continue;
@@ -248,6 +250,8 @@ async function processRefund(org, refundId, by) {
       await Payment.updateOne({ _id: p._id, organizationId: org }, { $inc: { refunded: part } });
       refs.push(r.ref);
       left = M.sub(left, part);
+      Object.assign(refund, { done: M.add(refund.done || 0, part), providerRef: refs.join(", ") });
+      await refund.save();
       if (M.cmp(left, 0) <= 0) break;
     }
     if (M.cmp(left, 0) > 0) throw fail(400, "Not enough verified payments to refund");

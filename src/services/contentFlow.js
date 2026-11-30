@@ -45,6 +45,7 @@ async function gate(org, item) {
 }
 
 async function submit(org, item, user) {
+  if (["Scheduled", "Publishing", "Published", "Partly published"].includes(item.status)) throw fail(400, `This post is ${item.status}`);
   const n = await needsApproval(org, item);
   item.checks = n.checks;
   if (n.blocked.length) { await item.save(); throw fail(400, `Fix first: ${n.blocked.map((c) => `${c.check} (${c.detail})`).join("; ")}`, "CHECKS_FAILED"); }
@@ -57,10 +58,11 @@ approvals.onDecision("content", {
   async approve(org, a, by) {
     const item = await ContentItem.findOne({ _id: a.refId, organizationId: org });
     if (!item) return;
+    if (item.status !== "Needs Review") throw fail(409, "The post was changed after it was sent for approval. Its author has to send it again.");
     Object.assign(item, { status: "Approved", approvedBy: by, approvedAt: new Date(), approvedStamp: stamp(item) });
     await item.save();
   },
-  reject: (org, a, by, note, decision) => ContentItem.updateOne({ _id: a.refId, organizationId: org }, { status: "Draft", approvedAt: null, lastError: `${decision === "changes" ? "Changes requested" : "Rejected"} by ${by}: ${note}` }),
+  reject: (org, a, by, note, decision) => ContentItem.updateOne({ _id: a.refId, organizationId: org, status: "Needs Review" }, { status: "Draft", approvedAt: null, lastError: `${decision === "changes" ? "Changes requested" : "Rejected"} by ${by}: ${note}` }),
 });
 
 // Every edit keeps the old version, and an approved post has to be approved again

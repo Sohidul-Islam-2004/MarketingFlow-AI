@@ -47,7 +47,7 @@ module.exports = {
   WebhookEvent: define("WebhookEvent", { provider: req, eventId: req, signatureOk: bool(), payload: any({}), status: str("received"), error: str() }, { unique: [{ provider: 1, eventId: 1 }] }),
   NotificationTemplate: define("NotificationTemplate", { event: req, channel: str("in_app"), language: str("en"), subject: str(), body: str(), active: bool(true) }),
   NotificationPreference: define("NotificationPreference", { userId: req, channels: any({ in_app: true, email: true, push: true, whatsapp: false }), quietFrom: str(""), quietTo: str(""), digest: bool(), muted: list }, { unique: [{ userId: 1 }] }),
-  OutboundMessage: define("OutboundMessage", { channel: req, to: str(), subject: str(), body: str(), status: str("queued"), error: str(), template: str(), audience: str("staff"), sendAfter: date, cost: num(), refId: str() }, { index: [{ status: 1 }] }),
+  OutboundMessage: define("OutboundMessage", { channel: req, to: str(), subject: str(), body: str(), status: str("queued"), error: str(), template: str(), audience: str("staff"), sendAfter: date, cost: num(), refId: str(), providerId: str() }, { index: [{ status: 1 }, { providerId: 1 }] }),
 
   /* ---------- governance ---------- */
   AuditLog: define("AuditLog", { actorId: str(null), actorName: str(), actorType: str("user"), action: req, entity: str(), entityId: str(), summary: str(), before: any(null), after: any(null), ip: str(), requestId: str() }, { index: [{ action: 1 }, { entity: 1, entityId: 1 }] }),

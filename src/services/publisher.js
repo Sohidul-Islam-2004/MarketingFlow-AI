@@ -114,7 +114,7 @@ async function scheduleOnFacebook(item, when) {
   try {
     for (const t of item.targets) {
       const account = await SocialAccount.findOne({ _id: t.accountId, organizationId: item.organizationId }).select("+accessToken");
-      if (!account) throw fail(400, `${t.accountName}: account was disconnected`);
+      if (!account || account.health === "Disconnected") throw fail(400, `${t.accountName}: account was disconnected`);
       const r = await publishToFacebook(item, account, media, when);
       Object.assign(t, { status: "on_facebook", postId: r.postId, permalink: null, error: null, attempts: 0 });
     }
@@ -192,7 +192,7 @@ async function publishNow(item) {
         continue;
       }
       const account = await SocialAccount.findOne({ _id: t.accountId, organizationId: item.organizationId }).select("+accessToken");
-      if (!account) throw fail(400, "Account was disconnected");
+      if (!account || account.health === "Disconnected") throw fail(400, "Account was disconnected");
       const problems = checkPost(item, account.platform, media);
       if (problems.length) { Object.assign(t, { status: "failed", attempts: MAX_TRIES, error: problems.join("; ") }); continue; }
       const r = account.platform === "Instagram" ? await publishToInstagram(item, account, media, t) : await publishToFacebook(item, account, media);
@@ -219,11 +219,11 @@ async function publishNow(item) {
     item.nextTryAt = new Date(Date.now() + (retryLater ? 2 * 60e3 : 20e3));
   } else {
     const ok = item.targets.filter((t) => t.status === "published").length;
-    item.status = ok === item.targets.length ? "Published" : ok ? "Partly published" : "Failed";
+    item.status = ok && ok === item.targets.length ? "Published" : ok ? "Partly published" : "Failed";
     item.publishedAt = ok ? new Date() : null;
     item.nextTryAt = null;
     const failed = item.targets.filter((t) => t.status === "failed");
-    item.lastError = failed.map((t) => `${t.accountName}: ${t.error}`).join(" | ") || null;
+    item.lastError = failed.map((t) => `${t.accountName}: ${t.error}`).join(" | ") || (item.targets.length ? null : "No Page or Instagram account is chosen");
     if (failed.length) await emit(item.organizationId, "post.failed", { contentId: item._id, title: item.title, target: failed.map((t) => t.accountName).join(", "), error: item.lastError }, { id: `failed:${item._id}:${Date.now()}` });
     if (ok) await startPostOffer(item);
     await releasePostMedia(item); // the photos were sent (or can't be): delete them

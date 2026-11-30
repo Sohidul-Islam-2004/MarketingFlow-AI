@@ -3,7 +3,7 @@
 //   Layer 2: a plugin on EVERY model (models/_base.js) adds organizationId to each query, and refuses
 //            - a query for another shop while in a shop's context
 //            - a query without a shop while in no context at all ("unscoped")
-//   Layer 3: tests/isolation.test.js checks it for every API route.
+//   Layer 3: tests/e2e.test.js checks it for every address that reads data.
 // Platform code that really works across shops (webhook lookup, login, Super Admin, schedules) says so: runSystem(fn).
 const { AsyncLocalStorage } = require("async_hooks");
 const { fail } = require("./errors");

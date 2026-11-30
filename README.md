@@ -23,32 +23,42 @@ The first start downloads the AI models (about 5 GB, container `mf2-ollama-model
 | mf2-worker | queues and timers | private |
 | mf2-mongo, mf2-redis, mf2-minio | data, queues + cache, files | private |
 | mf2-ollama | self-hosted AI models | private (AI network) |
-| mf2-n8n, mf2-n8n-worker, mf2-n8n-postgres | workflows in queue mode | http://localhost:5679 (this computer only) |
+| mf2-n8n, mf2-n8n-worker, mf2-n8n-postgres | workflows in queue mode (only with `ORCHESTRATION_ENGINE=n8n`) | http://localhost:5679 (this computer only) |
 
 The stack uses its own ports, so the older `marketingflow-ai` stack can run next to it.
 
-### Workflows: n8n or BullMQ
+### Workflows: BullMQ or n8n
 
-The backend decides the steps; n8n only loops over them. `docker compose up` starts n8n in **queue mode** (editor http://localhost:5679, only this computer; make the owner account at the first visit). `n8n-init` installs the credentials from `.env` and the workflow **MarketingFlow AI V2**, and publishes it. No key has to be typed in n8n.
+The backend decides the steps. `ORCHESTRATION_ENGINE` in `.env` says who runs them:
+
+- `bullmq` (**default, for going live**): BullMQ jobs in the worker. No n8n container starts, no n8n licence is needed.
+- `n8n`: n8n in **queue mode** (editor http://localhost:5679, only this computer; make the owner account at the first visit). `n8n-init` installs the credentials from `.env` and the workflow **MarketingFlow AI V2**, and publishes it. No key has to be typed in n8n. Production needs n8n's written confirmation first.
 
 ```bash
-npm run n8n:build                                          # n8n/MarketingFlow-AI-V2.json (27 nodes + notes, no secrets inside)
-docker compose -p marketingflow-ai-v2 up n8n-init          # install it again after a change
-# without any n8n: the same 36 workflows as BullMQ jobs
-docker compose -p marketingflow-ai-v2 -f docker-compose.yml -f docker-compose.bullmq.yml up -d
-docker rm -f mf2-n8n mf2-n8n-worker mf2-n8n-init mf2-n8n-postgres
+docker compose -p marketingflow-ai-v2 up -d                         # after changing it
+docker rm -f mf2-n8n mf2-n8n-worker mf2-n8n-init mf2-n8n-postgres   # from n8n to bullmq; the data stays
+npm run n8n:build                                                   # n8n/MarketingFlow-AI-V2.json (27 nodes + notes, no secrets inside)
 ```
 
 Licence of n8n, evidence and the letter to n8n: [docs/N8N_LICENSING_AND_COMPLIANCE.md](docs/N8N_LICENSING_AND_COMPLIANCE.md).
+
+### Demo shop
+
+```bash
+npm run seed:demo      # "Rongdhonu Fashion": catalogue, orders, chats, leads, ads, experiments. Safe to run again; prints the logins
+```
+
+Only with `SANDBOX_MODE=on`, because its logins have a known password (`DEMO_PASSWORD` changes it). Delete the shop before going live (Super Admin → Customers).
 
 ## Tests
 
 ```bash
 npm test              # lint, paid-AI guard, unit tests
 npm run test:e2e      # live: 28 flows, tenant isolation over every read address (needs SANDBOX_MODE=on, ALLOW_SIGNUP=on)
-npm run test:n8n      # live: queue mode, HMAC, all 36 workflows, AI lanes
-npm run test:bullmq   # live, started with docker-compose.bullmq.yml: all 36 workflows without n8n, killed worker
+npm run test:n8n      # live, ORCHESTRATION_ENGINE=n8n: queue mode, HMAC, all 36 workflows, AI lanes
+npm run test:bullmq   # live, ORCHESTRATION_ENGINE=bullmq: all 36 workflows without n8n, killed worker
 npm run test:resilience   # live: stops the AI server for a moment; cache isolation, model switching, no credits for failures
+npm run test:regression   # live: bugs that were found and fixed
 ```
 
 ## Where things are

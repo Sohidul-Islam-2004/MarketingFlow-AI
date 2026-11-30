@@ -3,7 +3,7 @@ const express = require("express");
 const multer = require("multer");
 const M = require("../models");
 const { handle, fail } = require("../lib/errors");
-const { pick, escapeRegex } = require("../lib/utils");
+const { pick, escapeRegex, rowsOf } = require("../lib/utils");
 const { crud } = require("../lib/crud");
 const { nextNumber } = require("../lib/tx");
 const Money = require("../lib/money");
@@ -86,13 +86,14 @@ catalogue.post("/sync/push", handle(async (req, res) => {
   const cfg = (await M.CatalogueSync.findOne({ organizationId: req.org, source }).lean()) || { fieldTruth: { stock: "here", price: "here" } };
   const conflicts = [];
   let changed = 0;
-  for (const r of (req.body.rows || []).slice(0, 5000)) {
+  for (const r of rowsOf(req.body.rows).slice(0, 5000)) {
     const p = await M.Product.findOne({ organizationId: req.org, "variants.sku": String(r.sku) });
     const v = p?.variants.find((x) => x.sku === String(r.sku));
     if (!v) { conflicts.push({ sku: r.sku, field: "sku", theirs: r.sku, ours: null, note: "unknown SKU" }); continue; }
+    if ((r.price != null && !(Number(r.price) >= 0)) || (r.stock != null && !Number.isInteger(Number(r.stock)))) { conflicts.push({ sku: r.sku, field: "row", theirs: JSON.stringify(r).slice(0, 80), ours: null, note: "not a valid number" }); continue; }
     if (r.price != null && Number(r.price) !== Number(v.price ?? p.price)) { if (cfg.fieldTruth?.price === source) { v.price = Number(r.price); await p.save(); changed++; } else conflicts.push({ sku: r.sku, field: "price", ours: v.price ?? p.price, theirs: r.price }); }
     if (r.stock != null && Number(r.stock) !== v.available) {
-      if (cfg.fieldTruth?.stock === source) { await stock.adjust(req.org, p._id, v._id, Number(r.stock) - v.available, "correction", `sync ${source}`, { by: source }); changed++; } else { conflicts.push({ sku: r.sku, field: "stock", ours: v.available, theirs: r.stock }); await M.StockDiscrepancy.findOneAndUpdate({ organizationId: req.org, variantId: v._id, status: "open" }, { productId: p._id, label: `${p.name} ${v.name}`, source, ours: v.available, theirs: Number(r.stock) }, { upsert: true }); }
+      if (cfg.fieldTruth?.stock === source) { try { await stock.adjust(req.org, p._id, v._id, Number(r.stock) - v.available, "correction", `sync ${source}`, { by: source }); changed++; } catch (e) { conflicts.push({ sku: r.sku, field: "stock", ours: v.available, theirs: r.stock, note: e.message }); } } else { conflicts.push({ sku: r.sku, field: "stock", ours: v.available, theirs: r.stock }); await M.StockDiscrepancy.findOneAndUpdate({ organizationId: req.org, variantId: v._id, status: "open" }, { productId: p._id, label: `${p.name} ${v.name}`, source, ours: v.available, theirs: Number(r.stock) }, { upsert: true }); }
     }
   }
   await M.CatalogueSync.updateOne({ organizationId: req.org, source }, { lastRunAt: new Date(), conflicts: conflicts.slice(0, 200), status: conflicts.length ? "conflicts" : "ok" }, { upsert: true });
@@ -135,7 +136,12 @@ inventory.post("/transfers", handle(async (req, res) => {
   const clean = lines.filter((l) => l.variantId && Number(l.qty) > 0).map((l) => ({ productId: l.productId, variantId: l.variantId, qty: Math.floor(Number(l.qty)) }));
   if (!clean.length) throw fail(400, "Add at least one product");
   const t = await M.StockTransfer.create({ organizationId: req.org, number: await nextNumber("transfer", "TR-", 5, req.org), fromId, toId, lines: clean, note: String(req.body.note || ""), createdBy: req.user.id });
-  for (const l of clean) await stock.transfer(req.org, l, fromId, toId, t.number, req.user.name);
+  const moved = [];
+  try { for (const l of clean) { await stock.transfer(req.org, l, fromId, toId, t.number, req.user.name); moved.push(l); } } catch (e) { // all lines or none
+    for (const l of moved) await stock.transfer(req.org, l, toId, fromId, t.number, "system");
+    await M.StockTransfer.updateOne(own(req, t._id), { status: "cancelled", note: e.message });
+    throw e;
+  }
   Object.assign(t, { status: "done", sentAt: new Date(), receivedAt: new Date() }); await t.save();
   res.json(t);
 }));
@@ -146,8 +152,14 @@ inventory.post("/serials", handle(async (req, res) => { const list = [].concat(r
 inventory.post("/serials/sell", handle(async (req, res) => res.json(await stock.sellSerial(req.org, req.body.serial, req.body.orderNo, Number(req.body.warrantyMonths) || 0))));
 crud(inventory, "/bundles", M.Bundle, { fields: ["productId", "name", "parts", "active"], required: ["productId"], before: async (d, req) => { if (d.parts) { if (d.parts.some((p) => p.productId === d.productId)) throw fail(400, "A bundle can't hold itself"); for (const p of d.parts) { p.qty = Math.max(1, parseInt(p.qty, 10) || 1); const pr = await M.Product.findOne(own(req, p.productId)).lean(); if (!pr) throw fail(400, "Choose the parts"); p.variantId ||= pr.variants[0]._id; } } } });
 crud(inventory, "/suppliers", M.Supplier, { fields: ["name", "phone", "email", "address", "leadDays", "active"], required: ["name"], search: ["name", "phone"] });
-crud(inventory, "/requisitions", M.PurchaseRequisition, { fields: ["supplierId", "lines", "status", "expectedAt", "note"], before: async (d, req, old) => { if (old?.status === "received") throw fail(400, "Already received"); if (d.status === "received") throw fail(400, "Use Receive"); if (d.lines) d.total = d.lines.reduce((t, l) => Money.add(t, Money.mul(l.cost || 0, l.qty || 0)), 0); if (!old) d.number = await nextNumber("pr", "PR-", 5, req.org); } });
+crud(inventory, "/requisitions", M.PurchaseRequisition, { fields: ["supplierId", "lines", "status", "expectedAt", "note"], before: async (d, req, old) => { if (old?.status === "received") throw fail(400, "Already received"); if (d.status === "received") throw fail(400, "Use Receive"); if (d.lines) d.total = (d.lines = rowsOf(d.lines)).reduce((t, l) => Money.add(t, Money.mul(l.cost || 0, l.qty || 0)), 0); if (!old) d.number = await nextNumber("pr", "PR-", 5, req.org); } });
 inventory.post("/requisitions/:id/receive", handle(async (req, res) => {
+  const before = await M.PurchaseRequisition.findOne(own(req, req.params.id)).lean();
+  if (!before) throw fail(404, "Not found");
+  for (const l of before.lines || []) { // checked before anything is booked
+    if (!(Math.floor(Number(l.qty)) > 0)) throw fail(400, `${l.name || "A line"}: write how many came`);
+    if (!(await M.Product.exists({ ...own(req, l.productId), "variants._id": l.variantId }))) throw fail(400, `${l.name || "A product"} does not exist any more`);
+  }
   const claimed = await M.PurchaseRequisition.findOneAndUpdate({ ...own(req, req.params.id), status: { $in: ["draft", "approved", "ordered"] } }, { status: "received", receivedAt: new Date() }, { new: true }).lean();
   if (!claimed) throw fail(409, "Already received");
   for (const l of claimed.lines) { await stock.adjust(req.org, l.productId, l.variantId, Math.floor(Number(l.qty)), "restock", claimed.number, { warehouseId: req.body.warehouseId || null, by: req.user.name, refId: claimed._id }); if (l.batchNo) await M.Batch.findOneAndUpdate({ organizationId: req.org, variantId: l.variantId, batchNo: l.batchNo }, { $inc: { qty: Number(l.qty) }, $setOnInsert: { productId: l.productId, expiresAt: l.expiresAt || null } }, { upsert: true }); }

@@ -30,6 +30,7 @@ async function scopesOf(org, token) {
 
 // One asset: token, permissions, abilities
 async function checkAccount(org, a) {
+  if (a.health === "Disconnected") return a; // only connecting again ends this
   const before = a.health;
   try {
     const token = decrypt(a.accessToken);

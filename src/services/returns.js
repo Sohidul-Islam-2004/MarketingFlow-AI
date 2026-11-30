@@ -54,7 +54,10 @@ function refundFor(order, items, { shopsFault = false } = {}) {
 async function request(org, input, by) {
   const order = await Order.findOne({ organizationId: org, ...(input.orderId ? { _id: input.orderId } : { orderNo: String(input.orderNo || "").trim() }) }).lean();
   if (!order) throw fail(404, "Order not found");
-  const items = (input.items?.length ? input.items : order.items.map((l) => ({ variantId: l.variantId, qty: l.qty }))).map((i) => { const l = order.items.find((x) => x.variantId === i.variantId); return { variantId: i.variantId, productId: l?.productId, name: l ? `${l.name}${l.variantName ? ` (${l.variantName})` : ""}` : "", qty: Number(i.qty) || 1 }; });
+  // the same product in two lines counts together
+  const asked = new Map();
+  for (const i of input.items || []) asked.set(i.variantId, (asked.get(i.variantId) || 0) + Math.max(1, Math.floor(Number(i.qty)) || 1));
+  const items = (asked.size ? [...asked].map(([variantId, qty]) => ({ variantId, qty })) : order.items.map((l) => ({ variantId: l.variantId, qty: l.qty }))).map((i) => { const l = order.items.find((x) => x.variantId === i.variantId); return { variantId: i.variantId, productId: l?.productId, name: l ? `${l.name}${l.variantName ? ` (${l.variantName})` : ""}` : "", qty: Number(i.qty) || 1 }; });
   const kind = ["refund", "exchange", "return"].includes(input.kind) ? input.kind : "refund";
   const e = await eligibility(org, order, { items, reason: input.reason, proof: input.proof });
   const r = await ReturnRequest.create({ organizationId: org, number: await nextNumber("return", "RET-", 5, org), orderId: order._id, orderNo: order.orderNo, customerName: order.customerName, phone: order.phone, kind, items, reason: String(input.reason || "").slice(0, 500), proof: input.proof || [], eligible: e.ok, eligibility: e.checks, refundAmount: kind === "refund" ? refundFor(order, items, { shopsFault: /damaged|wrong|defect|নষ্ট|ভুল|ভাঙা/i.test(input.reason || "") }) : 0, note: `by ${by}` });
@@ -92,12 +95,18 @@ async function schedulePickup(org, id, { pickupAt, courierKey }, by) {
 }
 
 // The parcel is here: it waits in quarantine, not in the sellable stock
+// A bundle comes back as its parts
+async function unitsOf(org, orderId) {
+  const order = await Order.findOne({ _id: orderId, organizationId: org }).select("items").lean();
+  return (item, qty = item.qty) => { const l = order?.items.find((x) => x.variantId === item.variantId); return stock.partsOf({ productId: item.productId, variantId: item.variantId, parts: l?.parts, qty }); };
+}
 async function received(org, orderId, by) {
+  const units = await unitsOf(org, orderId);
   const rows = await ReturnRequest.find({ organizationId: org, orderId, status: { $in: ["approved", "pickup"] } });
   for (const r of rows) {
     const claimed = await ReturnRequest.updateOne({ _id: r._id, organizationId: org, status: { $in: ["approved", "pickup"] } }, { status: "received" });
     if (!claimed.modifiedCount) continue;
-    for (const l of r.items) await stock.moveUnsellable(org, l, "quarantine", l.qty, { orderNo: r.orderNo, reason: "return_received", by });
+    for (const l of r.items.flatMap((i) => units(i))) await stock.moveUnsellable(org, l, "quarantine", l.qty, { orderNo: r.orderNo, reason: "return_received", by });
   }
   return rows.length;
 }
@@ -116,18 +125,22 @@ async function inspect(org, id, { results }, user) {
   if (r.status !== "received") throw fail(400, "Mark the parcel as received first");
   for (const x of results || []) {
     if (!CONDITIONS.includes(x.condition) || !CLASSES.includes(x.stockClass)) throw fail(400, "Choose a condition and a stock class for every item");
+    if (!r.items.some((i) => i.variantId === x.variantId) || !(Number.isInteger(Number(x.qty)) && Number(x.qty) > 0)) throw fail(400, "Write a whole number of units for the items of this return");
   }
   const perItem = (v) => (results || []).filter((x) => x.variantId === v).reduce((n, x) => n + (Number(x.qty) || 0), 0);
   if (r.items.some((i) => perItem(i.variantId) !== i.qty)) throw fail(400, "Inspect every unit that came back");
   const claimed = await ReturnRequest.updateOne({ _id: r._id, organizationId: org, status: "received" }, { status: "inspected", inspectedAt: new Date() });
   if (!claimed.modifiedCount) throw fail(409, "Already inspected");
+  const units = await unitsOf(org, r.orderId);
   for (const x of results) {
     const item = r.items.find((i) => i.variantId === x.variantId);
     const line = { productId: item.productId, variantId: x.variantId, qty: Number(x.qty) };
     await ReturnInspection.create({ organizationId: org, returnId: r._id, ...line, condition: x.condition, stockClass: x.stockClass, note: x.note || "", inspector: user.name });
-    await stock.moveUnsellable(org, line, "quarantine", -line.qty, { orderNo: r.orderNo, reason: "return_inspected", by: user.name });
-    if (x.stockClass === "Resellable") await stock.putBack(org, line, r.orderNo, { reason: "return_resellable", by: user.name });
-    else await stock.moveUnsellable(org, line, FIELD[x.stockClass], line.qty, { orderNo: r.orderNo, reason: `return_${FIELD[x.stockClass]}`, by: user.name });
+    for (const u of units(line)) {
+      await stock.moveUnsellable(org, u, "quarantine", -u.qty, { orderNo: r.orderNo, reason: "return_inspected", by: user.name });
+      if (x.stockClass === "Resellable") await stock.putBack(org, u, r.orderNo, { reason: "return_resellable", by: user.name });
+      else await stock.moveUnsellable(org, u, FIELD[x.stockClass], u.qty, { orderNo: r.orderNo, reason: `return_${FIELD[x.stockClass]}`, by: user.name });
+    }
   }
   await audit(org, "return.inspected", { entity: "ReturnRequest", entityId: r._id, summary: r.number, after: results, actor: user });
   await require("./crm").recount(org, r.phone).catch(() => {});
@@ -145,9 +158,12 @@ async function finish(org, id, { action, amount, items }, user) {
     const max = refundFor(order, r.items, { shopsFault: true });
     const value = amount === undefined || amount === "" ? r.refundAmount || refundFor(order, r.items) : Number(amount);
     if (M.cmp(value, max) > 0) throw fail(400, `The refund can be at most ${max}`);
-    const refund = await payments.refundRequest(org, { orderId: r.orderId, amount: value, reason: `Return ${r.number}: ${r.reason}`, returnId: r._id }, user);
+    // claimed first, so two clicks ask for one refund
+    const claimed = await ReturnRequest.updateOne({ _id: r._id, organizationId: org, status: "inspected" }, { status: "refunded", refundAmount: value });
+    if (!claimed.modifiedCount) throw fail(409, "This return was just finished");
+    const refund = await payments.refundRequest(org, { orderId: r.orderId, amount: value, reason: `Return ${r.number}: ${r.reason}`, returnId: r._id }, user)
+      .catch(async (e) => { await ReturnRequest.updateOne({ _id: r._id, organizationId: org }, { status: "inspected" }); throw e; });
     Object.assign(r, { status: "refunded", refundAmount: value });
-    await r.save();
     return { ...r.toObject(), refund };
   }
   if (action === "exchange") {

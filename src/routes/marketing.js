@@ -47,7 +47,7 @@ marketing.put("/strategy/:id", handle(async (req, res) => {
   studio.checkPersona(req.body.body?.audience || "");
   res.json(await M.StrategyDoc.create({ organizationId: req.org, brandId: old.brandId, title: req.body.title || old.title, version: old.version + 1, parentId: old._id, body: req.body.body || old.body, source: "edited", createdBy: req.user.id }));
 }));
-marketing.post("/strategy/:id/adopt", handle(async (req, res) => { need(req, "content.approve"); await M.StrategyDoc.updateMany({ organizationId: req.org, status: "adopted" }, { status: "replaced" }); res.json(await M.StrategyDoc.findOneAndUpdate(own(req, req.params.id), { status: "adopted", adoptedBy: req.user.name }, { new: true }).lean()); }));
+marketing.post("/strategy/:id/adopt", handle(async (req, res) => { need(req, "content.approve"); if (!(await M.StrategyDoc.exists(own(req, req.params.id)))) throw fail(404, "Not found"); await M.StrategyDoc.updateMany({ organizationId: req.org, status: "adopted" }, { status: "replaced" }); res.json(await M.StrategyDoc.findOneAndUpdate(own(req, req.params.id), { status: "adopted", adoptedBy: req.user.name }, { new: true }).lean()); }));
 crud(marketing, "/briefs", M.ContentBrief, { fields: ["brandId", "title", "goal", "platforms", "audience", "offerId", "productIds", "pillarId", "campaignId", "cta", "language", "tone", "from", "to"], required: ["title"], after: async (d, req) => { if (req.method === "POST") await emit(req.org, "brief.created", { briefId: d._id, title: d.title }, { id: `brief:${d._id}` }); } });
 marketing.post("/briefs/:id/approve", handle(async (req, res) => { need(req, "content.approve"); const b = await M.ContentBrief.findOneAndUpdate(own(req, req.params.id), { status: "approved" }, { new: true }).lean(); if (!b) throw fail(404, "Brief not found"); await emit(req.org, "brief.approved", { briefId: b._id, title: b.title }, { id: `brief-ok:${b._id}` }); res.json(b); }));
 marketing.get("/ideas", handle(async (req, res) => { const q = { organizationId: req.org }; if (req.query.from && req.query.to) q.date = { $gte: new Date(req.query.from), $lt: new Date(req.query.to) }; if (req.query.status) q.status = String(req.query.status); res.json(await M.ContentIdea.find(q).sort({ date: 1 }).limit(300).lean()); }));
@@ -115,7 +115,8 @@ crud(creativeRoutes, "/templates", M.CreativeTemplate, { fields: ["key", "name",
 
 /* ---------- /api/ads ---------- */
 const adsRoutes = express.Router();
-adsRoutes.use((req, res, next) => feature(req, "ads").then(() => next(), (e) => res.status(e.status).json({ error: e.message, code: e.code })));
+const inPlan = (name) => handle(async (req, res, next) => { await feature(req, name); next(); });
+adsRoutes.use(inPlan("ads"));
 adsRoutes.get("/options", (req, res) => res.json({ objectives: ads.OBJECTIVES, goals: ads.GOALS, placements: ads.PLACEMENTS, ctas: ads.CTAS, special: ads.SPECIAL }));
 adsRoutes.get("/accounts", handle(async (req, res) => res.json((await M.AdAccount.find({ organizationId: req.org }).lean()).filter((a) => !req.assetIds?.length || req.assetIds.includes(a._id)))));
 adsRoutes.put("/accounts/:id", handle(async (req, res) => { need(req, "accounts.edit"); res.json(await M.AdAccount.findOneAndUpdate(own(req, req.params.id), { selected: !!req.body.selected }, { new: true }).lean()); }));
@@ -138,15 +139,17 @@ adsRoutes.post("/campaigns/:id/duplicate", handle(async (req, res) => {
   res.json(c);
 }));
 adsRoutes.post("/adsets", handle(async (req, res) => { await camp(req, req.body.campaignId); res.json(await ads.saveAdSet(req.org, null, req.body)); }));
-adsRoutes.put("/adsets/:id", handle(async (req, res) => { await camp(req, req.body.campaignId); res.json(await ads.saveAdSet(req.org, req.params.id, req.body)); }));
+// the thing that is changed decides about the rights, not what the request says
+const campOf = async (req, model, id) => { const x = await model.findOne(own(req, id)).lean(); if (!x) throw fail(404, "Not found"); return camp(req, x.campaignId); };
+adsRoutes.put("/adsets/:id", handle(async (req, res) => { await campOf(req, M.AdSet, req.params.id); await camp(req, req.body.campaignId); res.json(await ads.saveAdSet(req.org, req.params.id, req.body)); }));
 adsRoutes.post("/ads", handle(async (req, res) => { needAsset(req, req.body.pageId); res.json(await ads.saveAd(req.org, null, req.body)); }));
-adsRoutes.put("/ads/:id", handle(async (req, res) => res.json(await ads.saveAd(req.org, req.params.id, req.body))));
-adsRoutes.delete("/drafts/:kind/:id", handle(async (req, res) => { const m = { campaign: M.Campaign, adset: M.AdSet, ad: M.Ad }[req.params.kind]; if (!m) throw fail(404, "Not found"); const r = await m.deleteOne({ ...own(req, req.params.id), metaId: null }); if (!r.deletedCount) throw fail(400, "Only drafts can be deleted here"); if (req.params.kind === "campaign") { await M.AdSet.deleteMany({ organizationId: req.org, campaignId: req.params.id }); await M.Ad.deleteMany({ organizationId: req.org, campaignId: req.params.id }); } res.json({ ok: true }); }));
+adsRoutes.put("/ads/:id", handle(async (req, res) => { await campOf(req, M.Ad, req.params.id); res.json(await ads.saveAd(req.org, req.params.id, req.body)); }));
+adsRoutes.delete("/drafts/:kind/:id", handle(async (req, res) => { const m = { campaign: M.Campaign, adset: M.AdSet, ad: M.Ad }[req.params.kind]; if (!m) throw fail(404, "Not found"); await (req.params.kind === "campaign" ? camp(req, req.params.id) : campOf(req, m, req.params.id)); const r = await m.deleteOne({ ...own(req, req.params.id), metaId: null }); if (!r.deletedCount) throw fail(400, "Only drafts can be deleted here"); if (req.params.kind === "campaign") { await M.AdSet.deleteMany({ organizationId: req.org, campaignId: req.params.id }); await M.Ad.deleteMany({ organizationId: req.org, campaignId: req.params.id }); } res.json({ ok: true }); }));
 adsRoutes.post("/campaigns/:id/submit", handle(async (req, res) => { await camp(req, req.params.id); res.json(await ads.submit(req.org, req.params.id, req.user)); }));
 adsRoutes.post("/campaigns/:id/activate", handle(async (req, res) => { await camp(req, req.params.id); res.json(await ads.requestActivation(req.org, req.params.id, req.user)); }));
 adsRoutes.post("/campaigns/:id/pause", handle(async (req, res) => { await camp(req, req.params.id); if (!req.body.confirm) throw fail(409, "Confirm that you want to pause this campaign", "CONFIRM"); res.json(await ads.setStatus(req.org, req.params.id, "PAUSED", req.user.name)); }));
 adsRoutes.post("/campaigns/:id/delete", handle(async (req, res) => { await camp(req, req.params.id); need(req, "ads.approve"); if (req.body.confirm !== "DELETE") throw fail(409, "Type DELETE to confirm", "CONFIRM"); res.json(await ads.setStatus(req.org, req.params.id, "DELETED", req.user.name)); }));
-adsRoutes.post("/changes", handle(async (req, res) => res.json(await ads.proposeChange(req.org, req.body, req.user))));
+adsRoutes.post("/changes", handle(async (req, res) => { await (req.body.entity === "AdSet" ? campOf(req, M.AdSet, req.body.entityId) : camp(req, req.body.entityId)); res.json(await ads.proposeChange(req.org, req.body, req.user)); }));
 adsRoutes.post("/changes/:id/rollback", handle(async (req, res) => { need(req, "ads.approve"); await ads.rollback(req.org, req.params.id, req.user.name); res.json({ ok: true }); }));
 adsRoutes.get("/recommendations", handle(async (req, res) => res.json(await M.Recommendation.find({ organizationId: req.org, ...(req.query.all ? {} : { status: "open" }) }).sort({ createdAt: -1 }).limit(100).lean())));
 adsRoutes.post("/recommendations/detect", handle(async (req, res) => res.json(await ads.detect(req.org, { days: Number(req.body.days) || 14, targetCpl: Number(req.body.targetCpl) || 0 }))));
@@ -177,7 +180,7 @@ budget.post("/check", handle(async (req, res) => res.json(await ads.checkBudgets
 
 /* ---------- /api/experiments ---------- */
 const exp = express.Router();
-exp.use((req, res, next) => feature(req, "experiments").then(() => next(), (e) => res.status(e.status).json({ error: e.message, code: e.code })));
+exp.use(inPlan("experiments"));
 crud(exp, "/", M.Experiment, { fields: ["name", "hypothesis", "objective", "kind", "metric", "splitMethod", "variants", "minSample", "startAt", "endAt", "native", "learnings"], required: ["name"], before: (d, req, old) => { if (old?.status === "finished" && !("learnings" in d)) throw fail(400, "Finished experiments can't change"); if (d.metric && !experiments.METRIC[d.metric]) throw fail(400, "Unknown metric"); if (d.learnings && old && !old.result) throw fail(400, "Evaluate it first"); if ("learnings" in d) need(req, "content.approve"); } });
 exp.post("/:id/start", handle(async (req, res) => res.json(await experiments.start(req.org, req.params.id))));
 exp.post("/:id/evaluate", handle(async (req, res) => res.json(await experiments.evaluate(req.org, req.params.id))));
@@ -200,7 +203,7 @@ crud(analytics, "/targets", M.KpiTarget, { fields: ["metric", "target", "directi
 
 /* ---------- /api/competitors ---------- */
 const comp = express.Router();
-comp.use((req, res, next) => feature(req, "competitors").then(() => next(), (e) => res.status(e.status).json({ error: e.message, code: e.code })));
+comp.use(inPlan("competitors"));
 crud(comp, "/", M.Competitor, { fields: ["name", "urls", "notes", "active"], required: ["name"], before: (d) => { if (d.urls?.some((u) => !/^https?:\/\//.test(u))) throw fail(400, "Write public addresses like https://…"); } });
 comp.post("/:id/capture", handle(async (req, res) => res.json(await reports.capture(req.org, req.params.id))));
 comp.get("/:id/captures", handle(async (req, res) => res.json(await M.CompetitorCapture.find({ organizationId: req.org, competitorId: req.params.id }).sort({ capturedAt: -1 }).limit(50).lean())));

@@ -23,6 +23,9 @@ async function startExport(org, { kind, format = "xlsx" }, user) {
 async function runExport({ org, id }) {
   const job = await ExportJob.findOne({ _id: id, organizationId: org });
   if (!job || job.status === "ready") return;
+  try { await makeExport(org, job); } catch (e) { job.status = "failed"; job.error = e.message.slice(0, 300); await job.save(); throw e; }
+}
+async function makeExport(org, job) {
   const [kind, format] = job.kind.split(":");
   const sheets = {};
   let n = 0;
@@ -46,14 +49,14 @@ async function erase(org, subjectRef, { by = null, source = "shop" } = {}) {
   const psids = [...ids.map((i) => i.value), ref];
   const phone = c?.phone || ref;
   const req = await DeletionRequest.create({ organizationId: org, subject: "customer", subjectRef: ref.slice(0, 4) + "…", source, status: "running", createdBy: by?.id || null });
-  await Conversation.deleteMany({ organizationId: org, psid: { $in: psids } });
+  await Conversation.deleteMany({ organizationId: org, $or: [{ psid: { $in: psids } }, { "draft.phone": phone }, ...(c ? [{ customerId: c._id }] : [])] });
   await Order.updateMany({ organizationId: org, phone }, { customerName: "Deleted", address: "Deleted", phone: `deleted-${req._id.slice(-6)}`, psid: null, conversationId: null, notes: "" });
   await ReturnRequest.updateMany({ organizationId: org, phone }, { customerName: "Deleted", phone: "deleted", proof: [] });
   await Cart.deleteMany({ organizationId: org, phone });
   await Booking.updateMany({ organizationId: org, phone }, { customerName: "Deleted", phone: "" });
   if (c) {
     for (const m of [LeadSubmission, Activity, FollowUp, Feedback, SupportTicket, CustomerIdentity]) await m.deleteMany({ organizationId: org, customerId: c._id });
-    await Comment.updateMany({ organizationId: org, fromName: c.name }, { fromName: "Deleted", message: "Deleted" });
+    if (c.name && !/^(customer|someone)\b/i.test(c.name)) await Comment.updateMany({ organizationId: org, fromName: c.name }, { fromName: "Deleted", message: "Deleted" });
     await Customer.deleteOne({ _id: c._id, organizationId: org });
   }
   // the "no" stays, so nobody is written to again
@@ -78,7 +81,8 @@ async function metaDeauthorise(userId) {
 async function disconnectMeta(org, c, why) {
   await MetaConnection.updateOne({ _id: c._id, organizationId: org }, { token: "", status: "Disconnected", lastError: why });
   await AdAccount.updateMany({ organizationId: org, connectionId: c._id }, { state: "Disconnected", lastError: why });
-  await SocialAccount.updateMany({ organizationId: org, connectedBy: c.name }, { health: "Disconnected", status: "needs_reconnect", statusNote: why });
+  const who = c.userId ? await runSystem(() => models.User.findById(c.userId).select("name").lean()) : null;
+  await SocialAccount.updateMany({ organizationId: org, connectedBy: { $in: [c.name, who?.name].filter(Boolean) } }, { health: "Disconnected", status: "needs_reconnect", statusNote: why });
   await audit(org, "meta.disconnected", { entity: "MetaConnection", entityId: c._id, summary: why });
   await require("../lib/notify").notify(org, "Facebook was disconnected", why, "accounts");
 }

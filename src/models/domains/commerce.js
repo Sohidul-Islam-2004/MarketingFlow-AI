@@ -43,7 +43,7 @@ module.exports = {
   /* ---------- payments ---------- */
   Payment: define("Payment", { orderId: req, orderNo: str(), gateway: req, amount: money, currency, status: str("pending"), reference: str(), providerRef: str(null), verifiedBy: str(), verifiedAt: date, failReason: str(), refunded: money }, { index: [{ orderId: 1 }, { status: 1 }], unique: [{ gateway: 1, providerRef: 1, $sparse: ["providerRef"] }] }),
   PaymentAttempt: define("PaymentAttempt", { paymentId: req, kind: str("callback"), ok: bool(), detail: any({}) }, { index: [{ paymentId: 1 }] }),
-  Refund: define("Refund", { paymentId: str(null), orderId: req, orderNo: str(), returnId: str(null), amount: money, currency, reason: str(), status: str("requested"), approvedBy: str(null), approvedAt: date, providerRef: str(), processedAt: date, error: str() }, { index: [{ status: 1 }] }),
+  Refund: define("Refund", { paymentId: str(null), orderId: req, orderNo: str(), returnId: str(null), amount: money, currency, reason: str(), status: str("requested"), approvedBy: str(null), approvedAt: date, providerRef: str(), processedAt: date, error: str(), done: money }, { index: [{ status: 1 }] }),
   Reconciliation: define("Reconciliation", { gateway: req, from: date, to: date, expected: money, received: money, difference: money, rows: any([]), status: str("open") }),
   GatewayAccount: define("GatewayAccount", { gateway: req, credentials: { type: String, default: "", select: false }, mode: str("sandbox"), enabled: bool() }, { unique: [{ gateway: 1 }] }),
   TaxRule: define("TaxRule", { name: req, percent: num(), category: str(), inclusive: bool(), active: bool(true) }),

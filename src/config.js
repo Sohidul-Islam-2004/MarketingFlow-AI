@@ -4,6 +4,9 @@ require("dotenv").config();
 const env = process.env;
 const PORT = Number(env.PORT) || 3000;
 
+const ENGINE = (env.ORCHESTRATION_ENGINE || "bullmq").toLowerCase();
+if (!["n8n", "bullmq"].includes(ENGINE)) throw new Error(`ORCHESTRATION_ENGINE must be "n8n" or "bullmq", not "${ENGINE}"`);
+
 module.exports = {
   PORT,
   DATABASE_URL: env.DATABASE_URL,
@@ -23,6 +26,9 @@ module.exports = {
 
   // The first account that signs up takes over this workspace (keeps your old data)
   DEFAULT_TENANT: env.DEFAULT_TENANT || "org_123",
+
+  // Which addresses in front of us may say who the visitor is (Express "trust proxy")
+  TRUST_PROXY: env.TRUST_PROXY || "loopback, linklocal, uniquelocal",
 
   // Public https address of this server (Cloudflare tunnel / your domain). Needed for webhooks and photo/video posts.
   PUBLIC_BASE_URL: (env.PUBLIC_BASE_URL || "").replace(/\/$/, ""),
@@ -54,17 +60,13 @@ module.exports = {
 
   S3: { ENDPOINT: env.S3_ENDPOINT || "", ACCESS_KEY: env.S3_ACCESS_KEY || "", SECRET_KEY: env.S3_SECRET_KEY || "", BUCKET: env.S3_BUCKET || "marketingflow-v2" },
 
-  // Who orders the steps of the workflows (SRS 12): "n8n", or "bullmq" = only this backend and its queue, without n8n
-  // (the documented alternative of WF-LIC-01, docs/N8N_LICENSING_AND_COMPLIANCE.md)
-  ORCHESTRATION_ENGINE: (() => {
-    const e = (env.ORCHESTRATION_ENGINE || "n8n").toLowerCase();
-    if (!["n8n", "bullmq"].includes(e)) throw new Error(`ORCHESTRATION_ENGINE must be "n8n" or "bullmq", not "${e}"`);
-    return e;
-  })(),
+  // Who orders the steps of the workflows (SRS 12): "bullmq" = only this backend and its queue, without n8n (the default,
+  // the documented alternative of WF-LIC-01), or "n8n" (docs/N8N_LICENSING_AND_COMPLIANCE.md: licence first)
+  ORCHESTRATION_ENGINE: ENGINE,
 
   N8N: {
-    WEBHOOK_URL: env.N8N_WEBHOOK_URL || "",
-    HEALTH_URL: env.N8N_HEALTH_URL || "",
+    WEBHOOK_URL: ENGINE === "n8n" ? env.N8N_WEBHOOK_URL || "" : "",
+    HEALTH_URL: ENGINE === "n8n" ? env.N8N_HEALTH_URL || "" : "",
     TRIGGER_SECRET: env.N8N_TRIGGER_SECRET || "", // signs what we send to n8n
     CALLBACK_SECRET: env.N8N_CALLBACK_SECRET || "", // signs what n8n sends back
   },

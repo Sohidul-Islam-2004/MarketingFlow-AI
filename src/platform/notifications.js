@@ -45,7 +45,7 @@ async function deliver({ org, id, params = [] }) {
       const shop = await Organization.findById(org).select("name").lean();
       await t.sendMail({ from: SMTP.FROM || SMTP.USER, to: m.to, subject: m.subject || shop?.name, text: m.body });
     } else if (m.channel === "whatsapp") {
-      await whatsapp(org, { to: m.to, body: m.body, template: m.template, params });
+      m.providerId = (await whatsapp(org, { to: m.to, body: m.body, template: m.template, params })).message_id || "";
       m.cost = Number(process.env.WHATSAPP_MESSAGE_COST) || 1.5; // Meta's charge: a channel cost, not an AI cost (FR-COM-CH-04)
     } else throw fail(400, `Unknown channel ${m.channel}`);
     m.status = "sent"; m.error = "";

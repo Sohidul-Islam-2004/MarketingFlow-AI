@@ -27,7 +27,10 @@ const K = require("./src/routes/marketing");
 
 const app = express();
 app.disable("x-powered-by");
-app.set("trust proxy", true); // behind Cloudflare tunnel / nginx: read the real https + IP
+// Behind a tunnel / nginx on a private address: read the real https + IP from it. Anybody else's X-Forwarded-For is not
+// believed, so the login and rate limits can't be tricked with made-up addresses.
+app.set("trust proxy", config.TRUST_PROXY);
+app.set("query parser", (s) => Object.fromEntries(new URLSearchParams(s))); // ?a=… is always text, never an object
 app.use((req, res, next) => { res.setHeader("X-Content-Type-Options", "nosniff"); res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin"); if (!req.path.startsWith("/chat-test")) res.setHeader("X-Frame-Options", "SAMEORIGIN"); next(); });
 // rawBody is needed to check webhook signatures
 app.use(express.json({ limit: "2mb", verify: (req, _res, buf) => { req.rawBody = buf; } }));
@@ -40,14 +43,20 @@ app.get("/api/ready", health.ready);
 app.get("/api/openapi.json", (_req, res) => res.json(require("./src/openapi").spec(app)));
 app.get("/api/docs", (_req, res) => res.type("html").send(require("./src/openapi").html()));
 app.use(express.static(path.join(__dirname, "public")));
-app.use("/uploads/tenants", (_req, res) => res.status(404).end()); // private files are never served from here
+app.use("/uploads", (req, res, next) => {
+  let p;
+  try { p = path.posix.normalize(decodeURIComponent(req.path).replace(/\\/g, "/")); } catch { return res.status(400).end(); }
+  if (/^\/*tenants(\/|$)/i.test(p)) return res.status(404).end(); // private files are never served from here, however the address is written
+  res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox"); // a file is only a file: nothing in it may run
+  next();
+});
 app.use("/uploads", express.static(path.join(__dirname, "uploads"), { maxAge: "7d" }));
-app.get("/photos/:id", systemRoute, (req, res) => require("./src/services/photos").servePhoto(req, res)); // product + chat photos (Meta downloads them)
+app.get("/photos/:id", systemRoute, (req, res, next) => require("./src/services/photos").servePhoto(req, res).catch(next)); // product + chat photos (Meta downloads them)
 app.use(systemRouteFor(["/privacy", "/terms", "/data-deletion", "/api/meta/data-deletion", "/api/meta/deauthorize"]), require("./src/routes/legal"));
 app.use("/webhooks/meta", systemRoute, require("./src/routes/webhooks"));
 app.use("/internal", systemRoute, require("./src/routes/internal"));
 app.use(systemRouteFor(["/pay/", "/webhooks/payments/", "/webhooks/courier/", "/feedback/", "/assets/"]), require("./src/routes/publicPages"));
-app.use("/api/auth", auditRequests, systemRoute, require("./src/routes/auth"));
+app.use("/api/auth", noOperators, auditRequests, systemRoute, require("./src/routes/auth"));
 // The chat bubble on shops' own websites (public/widget.js) + a page to try it
 app.use("/api/widget", systemRoute, require("./src/routes/widget"));
 app.get("/chat-test/:key", (req, res) => { res.setHeader("Content-Type", "text/html; charset=utf-8"); res.end(`<!doctype html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Website chat test</title>
@@ -61,7 +70,7 @@ app.get("/api/meta/connect", meta.startConnect);
 app.get("/auth/facebook/callback", meta.finishConnect);
 
 // Everything below needs a logged-in user (req.user, req.org), the right permission, and stays in the workspace
-app.use("/api", requireLogin, auditRequests, enforcePolicy);
+app.use("/api", noOperators, requireLogin, auditRequests, enforcePolicy);
 app.use("/api", require("./src/routes/overview"));
 app.use("/api/me", W.me);
 app.use("/api/workspaces", W.workspaces);
@@ -109,16 +118,24 @@ app.use("/api", (req, res) => res.status(404).json({ error: `Unknown API: ${req.
 // Errors nobody caught: never a stack trace for the browser
 app.use((err, req, res, _next) => {
   if (err.status && err.status < 500) return res.status(err.status).json({ error: err.message, code: err.code });
+  if (err.name === "MulterError" && err.code !== "LIMIT_FILE_SIZE") return res.status(400).json({ error: "This upload is not allowed" });
   if (err.type === "entity.parse.failed" || err.code === "LIMIT_FILE_SIZE") return res.status(400).json({ error: err.code === "LIMIT_FILE_SIZE" ? "The file is too big" : "The request is not valid JSON" });
   console.error(`${req.method} ${req.originalUrl}:`, err);
   res.status(500).json({ error: "Something went wrong on the server", requestId: req.requestId });
 });
 
+// Text from outside can never become a database operator ({ "$ne": … })
+function noOperators(req, res, next) {
+  const bad = (v, depth = 0) => v && typeof v === "object" && depth < 20 && Object.entries(v).some(([k, x]) => k.startsWith("$") || bad(x, depth + 1));
+  if (bad(req.body)) return res.status(400).json({ error: "Field names can't start with $" });
+  next();
+}
 function systemRouteFor(starts) {
   return (req, res, next) => (starts.some((s) => req.path === s || req.path.startsWith(s)) ? systemRoute(req, res, next) : next());
 }
 
 if (require.main === module) {
+  process.on("unhandledRejection", (e) => console.error("unhandled:", e)); // one forgotten promise must not stop the shop
   connectDB()
     .then(async () => {
       await seedAll();

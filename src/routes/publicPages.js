@@ -16,7 +16,8 @@ const { runTenant } = require("../lib/tenant");
 
 const e = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const page = (title, body) => `<!doctype html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${e(title)}</title><style>body{font-family:system-ui,"Noto Sans Bengali",sans-serif;background:#f4f5f7;margin:0;color:#111827}main{max-width:440px;margin:8vh auto;background:#fff;border:1px solid #e7e9ee;border-radius:16px;padding:28px}h1{font-size:22px;margin:0 0 8px}button{width:100%;padding:13px;border:0;border-radius:10px;background:#4f46e5;color:#fff;font:600 15px system-ui;margin-top:10px;cursor:pointer}button.l{background:#fff;color:#344054;border:1px solid #d6dae1}textarea{width:100%;box-sizing:border-box;border:1px solid #d6dae1;border-radius:10px;padding:10px;font:inherit}.s label{display:inline-block;margin-right:10px;font-size:20px}</style></head><body><main>${body}</main></body></html>`;
-const limited = (name, n, sec) => async (req, res, next) => ((await rateLimit(`${name}:${req.ip}`, n, sec)).ok ? next() : res.status(429).send("Too many requests"));
+const limited = (name, n, sec) => (req, res, next) => rateLimit(`${name}:${req.ip}`, n, sec).then((r) => (r.ok ? next() : res.status(429).send("Too many requests")), next);
+const same = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y); };
 const form = express.urlencoded({ extended: false, limit: "200kb" });
 
 /* ---------- payments ---------- */
@@ -42,7 +43,7 @@ router.all("/pay/return/:id", limited("pay", 60, 60), form, handle(async (req, r
   const o = await Order.findById(p.orderId).select("orderNo").lean();
   res.send(page("Payment", done.status === "paid" ? `<h1>✅ পেমেন্ট সফল হয়েছে</h1><p>অর্ডার #${e(o?.orderNo)}। ধন্যবাদ 🙏</p>` : `<h1>পেমেন্ট সম্পন্ন হয়নি</h1><p>অর্ডার #${e(o?.orderNo)}। আবার চেষ্টা করুন বা দোকানের সাথে যোগাযোগ করুন।</p>`));
 }));
-router.post("/webhooks/payments/:gateway", form, handle(async (req, res) => {
+router.post("/webhooks/payments/:gateway", limited("ipn", 300, 60), form, handle(async (req, res) => {
   const id = req.body.tran_id || req.body.paymentId || req.body.merchantInvoiceNumber;
   const p = id && (await Payment.findById(String(id)).lean());
   if (!p || p.gateway !== req.params.gateway) throw fail(404, "Payment not found");
@@ -58,9 +59,8 @@ router.post("/webhooks/courier/:org/:courier", limited("courier", 600, 60), hand
     if (!c) throw fail(404, "Not found");
     const secret = c.credentials ? JSON.parse(decrypt(c.credentials)) : null;
     const token = secret?.webhook_secret || secret?.secret_key || secret?.client_secret || process.env.PAYMENT_WEBHOOK_SECRET;
-    const want = Buffer.from("sha256=" + crypto.createHmac("sha256", String(token)).update(req.rawBody || "").digest("hex")), got = Buffer.from(String(req.headers["x-signature"] || ""));
-    const bearer = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-    const ok = (want.length === got.length && crypto.timingSafeEqual(want, got)) || (!!bearer && bearer.length === String(token).length && crypto.timingSafeEqual(Buffer.from(bearer), Buffer.from(String(token))));
+    // no key on our side = nobody can prove anything
+    const ok = !!token && (same(req.headers["x-signature"] || "", "sha256=" + crypto.createHmac("sha256", String(token)).update(req.rawBody || "").digest("hex")) || same(String(req.headers.authorization || "").replace(/^Bearer\s+/i, ""), token));
     if (!ok) return res.status(401).json({ error: "Wrong signature" });
     const s = await Shipment.findOne({ organizationId: org, courierKey: courier, trackingNo: String(req.body.trackingNo || req.body.tracking_code || req.body.consignment_id || "") }).lean();
     if (!s) throw fail(404, "Parcel not found");
@@ -83,6 +83,7 @@ router.get("/assets/:id", limited("asset", 300, 60), handle(async (req, res) => 
   const a = await CreativeAsset.findById(req.params.id).lean();
   if (!a || creative.publishProblems(a).length) throw fail(404, "Not found");
   res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
   res.setHeader("Cache-Control", "public, max-age=600");
   res.type(a.mimeType).send(await storage.get(a.file, a.organizationId));
 }));

@@ -2,7 +2,7 @@
 const router = require("express").Router();
 const { Product, StockMovement, StockLevel, ProductAttributeValue, Order } = require("../models");
 const { handle, fail } = require("../lib/errors");
-const { escapeRegex } = require("../lib/utils");
+const { escapeRegex, rowsOf } = require("../lib/utils");
 const { newId } = require("../models/_base");
 const stock = require("../services/stock");
 const { activeOffer, cleanOffer } = require("../lib/offer");
@@ -11,6 +11,7 @@ const { askAI, aiReady } = require("../lib/ai");
 const taxonomy = require("../services/taxonomy");
 const gateway = require("../ai/gateway");
 const { emit } = require("../platform/events");
+const { tx } = require("../lib/tx");
 
 const REASONS = ["restock", "damage", "correction", "return"];
 
@@ -24,7 +25,7 @@ function withTotals(p) {
 
 // Turns form rows into variants. Stock of an existing variant is never changed here (use "adjust").
 function cleanVariants(rows, existing = []) {
-  return (rows || []).map((r) => {
+  return rowsOf(rows).map((r) => {
     const old = existing.find((v) => v._id === r.id);
     const name = String(r.name || "").trim() || "Default";
     const price = r.price === "" || r.price == null ? null : Math.max(0, Number(r.price) || 0);
@@ -85,7 +86,13 @@ router.post("/", handle(async (req, res) => {
 }));
 
 router.put("/:id", handle(async (req, res) => {
-  const product = await Product.findOne({ _id: req.params.id, organizationId: req.org });
+  // In a transaction: the form writes all options at once, and an order may reserve stock at the same moment
+  const product = await tx((session) => saveProduct(req, session));
+  await changed(req.org, product._id);
+  res.json(withTotals(product.toObject()));
+}));
+async function saveProduct(req, session) {
+  const product = await Product.findOne({ _id: req.params.id, organizationId: req.org }).session(session);
   if (!product) throw fail(404, "Product not found");
   Object.assign(product, cleanProduct(req.body), extras(req.body));
   const dyn = await dynamic(req, product.toObject());
@@ -99,13 +106,12 @@ router.put("/:id", handle(async (req, res) => {
     if (!next.length) throw fail(400, "A product needs at least one option");
     product.variants = next;
     for (const v of next.filter((n) => !existing.some((e) => e._id === n._id) && n.onHand)) {
-      await StockMovement.create({ organizationId: req.org, productId: product._id, variantId: v._id, label: stock.labelOf(product, v), onHandChange: v.onHand, reason: "initial" });
+      await StockMovement.create([{ organizationId: req.org, productId: product._id, variantId: v._id, label: stock.labelOf(product, v), onHandChange: v.onHand, reason: "initial" }], { session });
     }
   }
-  await product.save();
-  await changed(req.org, product._id);
-  res.json(withTotals(product.toObject()));
-}));
+  await product.save({ session });
+  return product;
+}
 
 // Archived products disappear from the shop and the AI but stay on old orders
 // One offer for many products at once: { kind, value, until, ids? } (no ids = every product). value 0 = stop the offers.

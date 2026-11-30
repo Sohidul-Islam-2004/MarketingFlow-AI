@@ -172,7 +172,7 @@ const STEPS = {
 
   /* ----- system ----- */
   "webhooks.recover": async (org) => {
-    const rows = await WebhookEvent.find({ organizationId: org, status: "failed", createdAt: { $gte: new Date(Date.now() - DAY) } }).limit(50);
+    const rows = await WebhookEvent.find({ organizationId: org, createdAt: { $gte: new Date(Date.now() - DAY) }, $or: [{ status: "failed" }, { status: "received", createdAt: { $lt: new Date(Date.now() - 5 * 60e3) } }] }).limit(50);
     let fixed = 0;
     for (const w of rows) { try { await S("webhookEvents").process(w); w.status = "done"; w.error = ""; fixed++; } catch (e) { w.error = e.message; if (Date.now() - w.createdAt > 12 * 3600e3) w.status = "dead"; } await w.save(); }
     const dead = await models.DeadLetter.countDocuments({ organizationId: org, status: "open" });

@@ -24,6 +24,7 @@ router.post("/signup", handle(async (req, res) => {
   const password = String(req.body.password || "");
   const business = String(req.body.business || "").trim() || `${name}'s shop`;
   if (name.length < 2) throw fail(400, "Write your name");
+  if (name.length > 100 || business.length > 100) throw fail(400, "Names can have at most 100 letters");
   if (!validEmail(email)) throw fail(400, "Write a valid email");
   if (password.length < 8) throw fail(400, "Password must be at least 8 characters");
   if (await User.exists({ email })) throw fail(409, "This email already has an account. Log in instead.");
