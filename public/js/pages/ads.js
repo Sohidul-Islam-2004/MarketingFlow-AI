@@ -70,7 +70,7 @@ const experiments = (box) => resource(box, {
 });
 
 async function audiences(box) {
-  const [rows, accounts, segments] = await Promise.all([get("/api/ads/audiences"), get("/api/ads/accounts"), get("/api/crm/segments").catch(() => [])]);
+  const [rows, accounts, segments] = await Promise.all([get("/api/ads/audiences"), get("/api/ads/accounts"), can("customers.view") ? get("/api/crm/segments").catch(() => []) : []]);
   box.innerHTML = head("Audiences", "First-party data with consent only. Sizes are Meta's estimates.", can("ads.approve") && accounts.length ? btn("add", "New audience") : "") + card("", table([["Name", (r) => esc(r.name)], ["Kind", (r) => esc(r.kind)], ["Source", (r) => esc(r.source)], ["Consent basis", (r) => esc(r.consentBasis)], ["Upload", (r) => esc(r.uploadStatus)], ["Matched", (r) => esc(JSON.stringify(r.matched || ""))], ["Kept", (r) => `${r.retentionDays} days`]], rows));
   onAction(box, { add: () => ask("New audience", [{ name: "adAccountId", label: "Ad account", type: "select", options: accounts.map((a) => [a._id, a.name]) }, { name: "name", label: "Name", required: true }, { name: "kind", label: "Kind", type: "select", options: ["custom", "lookalike", "saved"] }, { name: "segmentId", label: "Customer segment", type: "select", options: [["", "–"], ...segments.map((s) => [s._id, `${s.name} (${s.count})`])] }, { name: "source", label: "Where the data comes from" }, { name: "consentBasis", label: "Consent basis", required: true }, { name: "retentionDays", label: "Keep (days)", type: "number", value: 180 }], { save: async (d) => { await post("/api/ads/audiences", d); await audiences(box); } }) });
 }

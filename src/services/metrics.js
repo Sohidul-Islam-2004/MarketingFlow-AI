@@ -66,7 +66,7 @@ async function overview(org, period = "today") {
   const [now, before, toPack, openChats, needsHuman, newComments, products, recent, ai, week, toCall] = await Promise.all([
     orderTotals(org, r.from, r.to),
     orderTotals(org, r.prevFrom, r.prevTo),
-    Order.countDocuments({ organizationId: org, status: { $in: ["pending", "confirmed"] } }),
+    Order.countDocuments({ organizationId: org, status: { $in: ["pending", "confirmed", "processing"] } }),
     Conversation.countDocuments({ organizationId: org, status: { $ne: "closed" } }),
     Conversation.countDocuments({ organizationId: org, status: "needs_human" }),
     Comment.countDocuments({ organizationId: org, status: { $in: ["needs_human", "approval"] } }),

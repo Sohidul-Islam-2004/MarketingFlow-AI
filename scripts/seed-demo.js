@@ -6,7 +6,7 @@
 //   new date, the demo logins get the demo password again).
 // - Orders, payments, stock and risk scores are made by the app's own services, so the numbers agree with each other.
 // - Only with SANDBOX_MODE=on: the demo logins have a known password. No paid AI key is ever written (AI-LOCK-01).
-// - People, phone numbers and results are invented. Ads and posts are not connected to Meta.
+// - People, phone numbers and results are invented. The accounts are "demo-…": nothing is ever sent to Meta for them.
 const crypto = require("crypto");
 const mongoose = require("mongoose");
 const { SANDBOX } = require("../src/config");
@@ -165,8 +165,6 @@ async function marketing(users, products) {
   await post("p4", { title: "Exchange policy", text: "সাইজ মিলল না? ৭ দিনের মধ্যে বদলে নিন। ট্যাগ রাখলেই হবে।", status: "Draft" }, ago(1));
   await post("p5", { title: "Three piece arrival", text: "নতুন লন থ্রি পিস এসেছে। লাল, নীল ও সবুজ।", hashtags: ["#ThreePiece"], status: "Published", publishedAt: ago(6), scheduledAt: ago(6), manualReason: "Demo: published by hand" }, ago(8));
   await post("p6", { title: "Customer review", text: "“কাপড়টা যেমন ছবিতে, তেমনই পেয়েছি।” ধন্যবাদ আমাদের সব ক্রেতাকে ❤️", status: "Published", publishedAt: ago(12), scheduledAt: ago(12), manualReason: "Demo: published by hand" }, ago(14));
-  // still waiting when the demo is filled again: never in the past
-  for (const [key, d] of [["p1", ahead(3, 19)], ["p2", ahead(5, 20)]]) await M.ContentItem.updateOne({ _id: id(`ContentItem:${key}`), organizationId: ORG, status: { $in: ["Scheduled", "Failed", "Publishing"] }, scheduledAt: { $lt: new Date(Date.now() + DAY) } }, { status: "Scheduled", scheduledAt: d, lastError: null, nextTryAt: null, lockedUntil: null });
 
   // "Demo" is not a usable state, so nothing is ever sent to Meta for it
   const account = await put(M.AdAccount, "demo", { accountId: "demo-000001", name: "Rongdhonu Ads (demo, not connected)", currency: "BDT", timezone: "Asia/Dhaka", state: "Demo" });
@@ -334,10 +332,12 @@ async function main() {
   const users = await runSystem(people);
   await runTenant(ORG, async () => {
     const products = await catalogue(w);
-    const { campaigns } = await marketing(users, products);
+    const { campaigns, brand } = await marketing(users, products);
     await leads(users, campaigns);
     await inbox(users);
     await sales(users, products, campaigns);
+    const open = await require("./seed-demo-pages")({ ORG, put, id, ago, ahead, day, users, products, campaigns, brand, w, startShop: (org, name) => taxonomy.startingData(org, name, "") });
+    for (const x of open) console.warn(`  not made: ${x}`);
     for (const [k, model] of [["Payment", M.Payment], ["RiskAssessment", M.RiskAssessment], ["Customer", M.Customer], ["StockLevel", M.StockLevel], ["Approval", M.Approval]]) count[k] = await model.countDocuments({ organizationId: ORG });
   });
   console.log(`\nDemo shop "Rongdhonu Fashion" (${ORG}): ${made} new records`);

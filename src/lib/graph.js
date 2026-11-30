@@ -5,7 +5,12 @@ const { fail } = require("./errors");
 const GRAPH = `${process.env.FB_GRAPH_URL || "https://graph.facebook.com"}/${META.GRAPH_VERSION}`; // FB_GRAPH_URL is only for automated tests
 const GRAPH_VIDEO = `https://graph-video.facebook.com/${META.GRAPH_VERSION}`;
 
+// Accounts of the demo shop (scripts/seed-demo.js) look connected, but nothing is ever sent to Meta for them
+const isDemo = (idOrToken) => /^demo-/.test(String(idOrToken || ""));
+const refuseDemo = (token) => { if (isDemo(token)) throw fail(400, "This is a demo account: nothing is sent to Meta"); };
+
 async function graph(path, { token, params = {}, method = "GET", body, base = GRAPH } = {}) {
+  refuseDemo(token);
   const url = new URL(path.startsWith("http") ? path : base + path);
   for (const [k, v] of Object.entries({ ...params, access_token: token })) {
     if (v != null) url.searchParams.set(k, typeof v === "object" ? JSON.stringify(v) : String(v));
@@ -35,4 +40,4 @@ async function graphAll(path, options = {}, max = 500) {
   return rows;
 }
 
-module.exports = { graph, graphAll, GRAPH, GRAPH_VIDEO };
+module.exports = { graph, graphAll, isDemo, refuseDemo, GRAPH, GRAPH_VIDEO };

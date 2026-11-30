@@ -158,6 +158,18 @@ test("a shop name has a sensible length", async () => {
   await A.no(400, "POST", "/api/onboarding/generate", { categoryKey: "e_commerce_online_retail", subcategoryKey: "fashion_clothing", businessName: "A".repeat(500), businessModels: ["B2C"] });
 });
 
+test("completed orders count as bought; a won lead stays in the pipeline", async () => {
+  const phone = "01766600011";
+  const p = await A.post("/api/products", { name: "Done shirt " + run, price: 500, stock: 5 });
+  const o = await A.post("/api/orders", { customerName: "Done Buyer", phone, address: "House 1, Road 2, Mirpur, Dhaka", district: "Dhaka", items: [{ productId: p._id, qty: 1 }] });
+  for (const status of ["confirmed", "packed", "shipped", "delivered", "completed"]) await A.post("/api/orders/" + o._id + "/status", { status, note: "t" });
+  const c = (await A.get("/api/customers")).find((x) => x.phone === phone);
+  assert.deepEqual([c.delivered, c.spent], [1, o.total]);
+  const crm = (await A.get("/api/crm?q=" + phone)).rows[0];
+  await A.post("/api/crm/" + crm._id + "/stage", { stage: "won" });
+  assert.ok((await A.get("/api/crm/pipeline")).rows.some((x) => x._id === crm._id && x.pipelineStage === "won"));
+});
+
 test("a post without an account is never shown as published", async () => {
   const p = await A.post("/api/content", { text: "Nobody to send this to " + run });
   mongo(`db.contentitems.updateOne({_id:"${p._id}"},{$set:{status:"Scheduled",scheduledAt:new Date(Date.now()-60000)}})`);

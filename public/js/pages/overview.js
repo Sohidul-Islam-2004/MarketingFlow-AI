@@ -70,7 +70,7 @@ function doNow(todo, pageConnected) {
     ["#orders?status=pending", "phone", "amber", "Call to confirm", todo.toCall, "AI orders wait for your call"],
     ["#inbox?tab=needs_human", "chats", "red", "Chats need you", todo.needsHuman, "the AI handed them to you"],
     ["#comments", "comments", "blue", "Comments to answer", todo.newComments, "complaints and questions"],
-    ["#orders?status=confirmed", "box", "purple", "Orders to pack", Math.max(0, (todo.toPack || 0) - (todo.toCall || 0)), "confirmed, not packed yet"],
+    ["#orders?status=confirmed,processing", "box", "purple", "Orders to pack", Math.max(0, (todo.toPack || 0) - (todo.toCall || 0)), "confirmed, not packed yet"],
     ["#inventory?low=1", "inventory", "pink", "Running low", todo.lowStock, "products almost sold out"],
   ].filter((t) => t[4] > 0);
   return `<div class="card"><h3>Do now</h3><p class="small muted">${items.length ? "Open one to get it done." : "Nothing is waiting for you."}</p>

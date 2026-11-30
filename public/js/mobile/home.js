@@ -16,7 +16,7 @@ export async function render(root) {
     ["orders?status=pending", "phone", "amber", "Call to confirm", o.todo.toCall, "orders waiting for your call"],
     ["inbox?tab=needs_human", "chats", "red", "Chats need you", o.todo.needsHuman, "the AI handed them to you"],
     ["comments", "comments", "blue", "Comments to answer", o.todo.newComments, "complaints and questions"],
-    ["orders?status=confirmed", "box", "purple", "Orders to pack", Math.max(0, (o.todo.toPack || 0) - (o.todo.toCall || 0)), "confirmed, not packed yet"],
+    ["orders?status=confirmed,processing", "box", "purple", "Orders to pack", Math.max(0, (o.todo.toPack || 0) - (o.todo.toCall || 0)), "confirmed, not packed yet"],
     ["inventory?low=1", "inventory", "pink", "Running low", o.todo.lowStock, "products almost sold out"],
   ].filter((t) => t[4] > 0);
 

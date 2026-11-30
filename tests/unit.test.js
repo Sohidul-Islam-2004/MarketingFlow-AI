@@ -266,3 +266,26 @@ test("cut-off files don't stop an upload", () => {
   assert.deepEqual(storage.imageSize(Buffer.from("RIFF0000WEBPVP8X", "ascii")), { width: 0, height: 0 });
   assert.deepEqual(storage.videoInfo(Buffer.from("0000ftypmvhd", "ascii")), { durationSec: null });
 });
+
+test("every order status has a tab, on the computer and on the phone", () => {
+  const fs = require("fs"), path = require("path"), read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
+  const { NEXT } = require("../src/services/orders");
+  const desktop = read("public/js/pages/orders.js").match(/const TABS = (.*);/)[1], phone = read("public/js/mobile/orders.js").match(/const GROUPS = (.*);/)[1];
+  for (const status of Object.keys(NEXT)) for (const [where, text] of [["computer", desktop], ["phone", phone]]) assert.match(text, new RegExp("[\",]" + status + "[\",]"), status + " on the " + where);
+});
+
+test("demo accounts never reach Meta", async () => {
+  const { graph } = require("../src/lib/graph"), real = global.fetch;
+  let calls = 0;
+  global.fetch = async () => { calls++; throw new Error("network"); };
+  try {
+    await assert.rejects(graph("/me", { token: "demo-token" }), /demo account/);
+    assert.equal(calls, 0);
+  } finally { global.fetch = real; }
+});
+
+test("no dollars for a taka shop", () => {
+  for (const t of ["CPL of $55.99", "spent 100 USD", "55 dollars", "₹500", "£5", "€5"]) assert.ok(V.wrongCurrency(t, "BDT").length, t);
+  for (const t of ["BDT 55.99", "৳500", "55 taka", "A clear plan"]) assert.deepEqual(V.wrongCurrency(t, "BDT"), [], t);
+  assert.deepEqual(V.wrongCurrency("$5", "USD"), []);
+});

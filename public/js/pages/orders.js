@@ -5,7 +5,7 @@ import { itemRow, readItems, districtList } from "../shared.js";
 import { updateCounts } from "../app.js";
 
 // Tabs follow the work: call -> confirm -> pack -> ship. Finished orders are together under "Done".
-const TABS = [["", "All"], ["pending", "📞 To call"], ["confirmed", "Confirmed"], ["packed", "Packed"], ["shipped", "Shipped"], ["delivered,returned,cancelled", "Done"]];
+const TABS = [["", "All"], ["pending", "📞 To call"], ["on_hold,draft", "On hold"], ["confirmed,processing", "Confirmed"], ["packed", "Packed"], ["shipped,partially_fulfilled", "Shipped"], ["delivered,completed,returned,cancelled", "Done"]];
 const SOURCE = { manual: "added by you", ai_chat: "AI chat", comment: "comment" };
 let filters = { status: "", q: "", page: 1 };
 let places = null;
@@ -50,7 +50,7 @@ async function draw(root) {
 /* ---------- order details ---------- */
 export async function openOrder(id, refresh) {
   const o = await get(`/api/orders/${id}`);
-  const early = ["pending", "confirmed"].includes(o.status);
+  const early = ["draft", "pending", "on_hold", "confirmed", "processing"].includes(o.status);
   const body = openModal({
     title: `Order ${o.orderNo}`, wide: true, buttons: [],
     body: `

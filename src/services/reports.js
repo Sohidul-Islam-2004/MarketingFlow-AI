@@ -39,15 +39,15 @@ function nextActions(all, ranked, sales) {
   return a;
 }
 
-const promptFor = (r) => ({ task: "report.narrative", user: `REPORT ${r.from.toISOString().slice(0, 10)} to ${r.to.toISOString().slice(0, 10)}\n${JSON.stringify({ totals: r.data.totals, before: r.data.before, best: r.data.bestCampaign, worst: r.data.worstCampaign, customers: r.data.customers?.new, topProducts: r.data.topProducts?.slice(0, 3).map((p) => p.name), caveats: r.data.caveats, actions: r.data.actions })}` });
+const promptFor = (r) => ({ task: "report.narrative", user: `CURRENCY OF ALL MONEY: ${r.data.currency || "BDT"}\nREPORT ${r.from.toISOString().slice(0, 10)} to ${r.to.toISOString().slice(0, 10)}\n${JSON.stringify({ totals: r.data.totals, before: r.data.before, best: r.data.bestCampaign, worst: r.data.worstCampaign, customers: r.data.customers?.new, topProducts: r.data.topProducts?.slice(0, 3).map((p) => p.name), caveats: r.data.caveats, actions: r.data.actions })}` });
 const numbersOf = (v) => (typeof v === "number" ? [v, Math.round(v)] : Array.isArray(v) ? v.flatMap(numbersOf) : v && typeof v === "object" && !(v instanceof Date) ? Object.values(v).flatMap(numbersOf) : typeof v === "string" ? [...v.matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0])) : []);
 const plain = (r) => { const t = r.data.totals; return `Sales ${t.sales} from ${t.orders} orders${r.data.before.sales ? ` (before: ${r.data.before.sales})` : ""}. Ad spend ${t.adSpend}, leads ${t.leads}${t.roas != null ? `, ROAS ${t.roas}` : ""}. ${r.data.actions[0]}.`; };
 // The text may only use numbers of the report (FR-MKT-ANL-06)
 async function narrate(org, r, aiText = null) {
   const allowed = numbersOf(r.data);
-  const ok = (text) => !V.ungrounded(text, allowed).length;
+  const ok = (text) => !V.ungrounded(text, allowed).length && !V.wrongCurrency(text, r.data.currency).length;
   if (aiText) { const d = V.parseJSON(aiText); const text = d?.summary || (d ? "" : aiText); if (text && ok(text)) return text.slice(0, 2000); }
-  const out = await gateway.run({ org, ...promptFor(r), grounding: allowed, degraded: () => ({ summary: plain(r), highlights: [], caveats: [] }) }).catch(() => ({ data: { summary: plain(r) } }));
+  const out = await gateway.run({ org, ...promptFor(r), grounding: allowed, validate: (d) => (V.wrongCurrency(V.textsOf(d).join(" "), r.data.currency).length ? [`all money is in ${r.data.currency || "BDT"}, use no other currency sign`] : []), degraded: () => ({ summary: plain(r), highlights: [], caveats: [] }) }).catch(() => ({ data: { summary: plain(r) } }));
   return String(out.data.summary || plain(r)).slice(0, 2000);
 }
 async function create(org, input, user) {

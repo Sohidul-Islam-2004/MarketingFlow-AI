@@ -231,7 +231,7 @@ const crmRoutes = express.Router();
 crmRoutes.get("/", handle(async (req, res) => res.json(await crm.list(req.org, { ...req.query, page: Math.max(1, Number(req.query.page) || 1) }))));
 crmRoutes.get("/pipeline", handle(async (req, res) => {
   const p = (await M.Pipeline.findOne({ organizationId: req.org, isDefault: true }).lean()) || { stages: ["new", "contacted", "qualified", "proposal", "won", "lost"] };
-  const rows = await M.Customer.find({ organizationId: req.org, mergedInto: null, stage: { $in: ["lead", "buyer"] }, ...(req.query.mine ? { assignedTo: req.user.id } : {}) }).sort({ score: -1 }).limit(400).select("name phone score pipelineStage source assignedTo updatedAt").lean();
+  const rows = await M.Customer.find({ organizationId: req.org, mergedInto: null, $or: [{ stage: { $in: ["lead", "buyer"] } }, { pipelineStage: { $ne: "new" } }], ...(req.query.mine ? { assignedTo: req.user.id } : {}) }).sort({ score: -1 }).limit(400).select("name phone score pipelineStage source assignedTo updatedAt").lean();
   res.json({ stages: p.stages, rows });
 }));
 crmRoutes.get("/duplicates", handle(async (req, res) => res.json(await crm.duplicates(req.org))));

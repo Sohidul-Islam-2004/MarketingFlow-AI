@@ -7,13 +7,13 @@ const { escapeRegex, normalizePhone } = require("../lib/utils");
 // One customer's numbers from their orders (newest order first)
 function summary(orders) {
   const n = (s) => orders.filter((o) => o.status === s).length;
-  const delivered = n("delivered");
+  const delivered = n("delivered") + n("completed");
   const bad = n("returned") + n("cancelled");
   const last = orders[0];
   return {
     name: last.customerName, phone: last.phone, address: last.address, district: last.district,
     orderCount: orders.length, delivered, returned: n("returned"), cancelled: n("cancelled"),
-    spent: orders.filter((o) => o.status === "delivered").reduce((s, o) => s + o.total, 0),
+    spent: orders.filter((o) => ["delivered", "completed"].includes(o.status)).reduce((s, o) => s + o.total, 0),
     lastOrderAt: last.createdAt,
     // risky: returns or cancels more than they take · regular: 2+ delivered · new: first order
     tag: bad >= 2 && bad > delivered ? "risky" : delivered >= 2 ? "regular" : orders.length === 1 ? "new" : "",

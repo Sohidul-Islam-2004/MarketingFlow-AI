@@ -12,6 +12,7 @@ const { audit } = require("../platform/audit");
 const approvals = require("../platform/approvals");
 const storage = require("../platform/storage");
 const metrics = require("./metrics2");
+const V = require("../ai/validate");
 const gateway = require("../ai/gateway");
 const studio = require("./studio");
 const creative = require("./creative");
@@ -300,7 +301,7 @@ async function syncInsights(org, accountId, { since, until } = {}) {
   await emit(org, "insights.synced", { adAccountId: account._id });
 }
 async function syncAll() {
-  for (const a of await runSystem(() => AdAccount.find({ selected: true, state: { $in: ["Connected", "Rate Limited"] } }).lean())) await runTenant(a.organizationId, () => syncInsights(a.organizationId, a._id)).catch((e) => console.warn("ads sync:", e.message));
+  for (const a of await runSystem(() => AdAccount.find({ selected: true, state: { $in: ["Connected", "Rate Limited"] }, accountId: { $not: /^demo-/ } }).lean())) await runTenant(a.organizationId, () => syncInsights(a.organizationId, a._id)).catch((e) => console.warn("ads sync:", e.message));
   for (const c of await runSystem(() => Campaign.find({ status: "active", endAt: { $lt: new Date(), $ne: null } }).lean())) await runTenant(c.organizationId, async () => { await Campaign.updateOne({ _id: c._id, organizationId: c.organizationId }, { status: "ended" }); await emit(c.organizationId, "campaign.ended", { campaignId: c._id, name: c.name }, { id: `end:${c._id}` }); });
 }
 
@@ -368,11 +369,11 @@ async function detect(org, { days: n = 14, targetCpl = 0 } = {}) {
     if (r.roas >= 3 && r.purchases >= 5) add("best_performer", `Works well: ROAS ${r.roas}`, { roas: r.roas, purchases: r.purchases, spend: r.spend }, { impact: "high", effort: "low", risk: "More budget can lower the ROAS", proposed: { budgetDelta: 20 } });
     if (avg.ctr && r.ctr && r.ctr < avg.ctr * 0.5 && r.impressions > 3000) add("underperforming", `CTR ${r.ctr}% is less than half of your average ${avg.ctr}%`, { ctr: r.ctr, average: avg.ctr }, { impact: "medium", effort: "medium", risk: "Different objectives have different CTR", proposed: { status: "PAUSED" } });
   }
-  const out = [];
+  const out = [], currency = (await metrics.orgInfo(org))?.currency || "BDT";
   for (const f of found) {
     const dedupe = `${f.kind}:${f.campaign._id}`;
     if (await Recommendation.exists({ organizationId: org, dedupe, status: "open", createdAt: { $gte: new Date(Date.now() - 3 * 86400e3) } })) continue;
-    const e = await gateway.run({ org, task: "ads.explain", user: `FINDING: ${f.title}\nNUMBERS: ${JSON.stringify(f.evidence)}\nCAMPAIGN OBJECTIVE: ${OBJECTIVES[f.campaign.objective] || f.campaign.objective}\nPERIOD: last ${n} days`, degraded: () => ({ text: "" }) }).catch(() => null);
+    const e = await gateway.run({ org, task: "ads.explain", validate: (d) => (V.wrongCurrency(d.text, currency).length ? [`all money is in ${currency}: write "${currency}", no other currency sign`] : []), user: `FINDING: ${f.title}\nNUMBERS: ${JSON.stringify(f.evidence)}\nCURRENCY OF ALL MONEY: ${currency}\nCAMPAIGN OBJECTIVE: ${OBJECTIVES[f.campaign.objective] || f.campaign.objective}\nPERIOD: last ${n} days`, degraded: () => ({ text: "" }) }).catch(() => null);
     const rec = await Recommendation.create({ organizationId: org, campaignId: f.campaign._id, entity: "Campaign", entityId: f.campaign._id, kind: f.kind, title: `${f.campaign.name}: ${f.title}`, evidence: f.evidence, period: { from: now.from, to: now.to, days: n }, confidence: f.confidence, risk: f.risk, limitations: f.limitations, impact: f.impact, effort: f.effort, narrative: e?.data?.text || "", proposed: f.proposed, dedupe });
     out.push(rec.toObject());
     await act(org, f.campaign, rec).catch((err) => console.warn("guardrail:", err.message));

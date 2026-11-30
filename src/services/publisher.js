@@ -8,7 +8,7 @@
 const fs = require("fs");
 const path = require("path");
 const { ContentItem, MediaAsset, SocialAccount, Product } = require("../models");
-const { graph, GRAPH, GRAPH_VIDEO } = require("../lib/graph");
+const { graph, refuseDemo, GRAPH, GRAPH_VIDEO } = require("../lib/graph");
 const { decrypt } = require("../lib/crypto");
 const { fail } = require("../lib/errors");
 const { notify } = require("../lib/notify");
@@ -69,6 +69,7 @@ async function checkItem(item, { schedule = false } = {}) {
 
 // Facebook upload: by public URL when the server is public, otherwise by sending the file
 async function uploadToFacebook(endpoint, token, media, fields, isVideo) {
+  refuseDemo(token);
   const base = isVideo ? GRAPH_VIDEO : GRAPH;
   const url = publicUrl(media);
   if (url) return graph(endpoint, { token, method: "POST", base, body: { ...fields, [isVideo ? "file_url" : "url"]: url } });

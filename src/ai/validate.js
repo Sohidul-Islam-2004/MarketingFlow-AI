@@ -62,6 +62,10 @@ function ungrounded(text, allowed = []) {
   return [...amountsIn(text), ...percentsIn(text)].filter((n) => n > 0 && !ok.has(n));
 }
 
+// Money in another currency than the shop's ("$55" for taka). Models like dollars.
+const CURRENCY_SIGNS = { USD: /\$\s*\d|\d\s*(?:usd\b|us\s?dollars?|dollars?\b)|\busd\s*\d/i, EUR: /€|\beuros?\b/i, GBP: /£/, INR: /₹|\brupees?\b/i };
+const wrongCurrency = (text, currency = "BDT") => Object.entries(CURRENCY_SIGNS).filter(([c, re]) => c !== currency && re.test(String(text || ""))).map(([c]) => c);
+
 // Claims nobody may make without proof (FR-MKT-GEN-06/07). review = a person has to look, block = never
 const CLAIMS = [
   ["block", /\b(100 ?% (guarantee|cure|result)|guaranteed (results?|cure|returns?|profit)|miracle|risk[- ]free investment)\b|১০০ ?% (গ্যারান্টি|নিরাময়)|নিশ্চিত (লাভ|নিরাময়|ফল)/i, "absolute guarantee"],
@@ -93,4 +97,4 @@ function parrots(reply, given) {
   return said.some((x) => x.length >= 12 && (x.includes(r) || (r.includes(x) && x.length > r.length * 0.7)));
 }
 
-module.exports = { parrots, untrusted, INJECTION_RULE, INJECTION_SIGNS, maskPII, parseJSON, checkSchema, detectLanguage, languageOk, amountsIn, percentsIn, ungrounded, claimsIn, textsOf };
+module.exports = { parrots, untrusted, INJECTION_RULE, INJECTION_SIGNS, maskPII, parseJSON, checkSchema, detectLanguage, languageOk, amountsIn, percentsIn, ungrounded, wrongCurrency, claimsIn, textsOf };

@@ -6,7 +6,7 @@ import { openOrder, orderForm } from "../pages/orders.js";
 import { updateCounts } from "../app.js";
 import { seg, fab, searchBox, orderRow } from "./kit.js";
 
-const GROUPS = { call: "pending", active: "confirmed,packed,shipped", done: "delivered,returned,cancelled" };
+const GROUPS = { call: "pending", active: "draft,on_hold,confirmed,processing,packed,shipped,partially_fulfilled", done: "delivered,completed,returned,cancelled" };
 const filters = { group: "", q: "", page: 1 };
 let rows = [];
 

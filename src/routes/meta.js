@@ -6,7 +6,7 @@ const router = require("express").Router();
 const crypto = require("crypto");
 const { SocialAccount, Organization } = require("../models");
 const { handle, fail } = require("../lib/errors");
-const { graph, graphAll } = require("../lib/graph");
+const { graph, graphAll, isDemo } = require("../lib/graph");
 const { encrypt, decrypt } = require("../lib/crypto");
 const { currentUser } = require("../middleware/auth");
 const { META, TOKEN_ENC_KEY, PUBLIC_BASE_URL } = require("../config");
@@ -164,6 +164,7 @@ router.get("/", handle(async (req, res) => {
 // Asks Facebook if the Page token still works and switches webhooks on again. Saves the result.
 // Also used by the Super Admin "Check all Pages" button and the 6-hourly job.
 async function checkPage(a) {
+  if (isDemo(a.accountId)) return;
   if (a.health === "Disconnected") return;
   try {
     const token = decrypt(a.accessToken);

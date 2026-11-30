@@ -4,6 +4,7 @@ const { OutboundMessage, NotificationTemplate, NotificationPreference, Notificat
 const { SMTP, META } = require("../config");
 const { decrypt } = require("../lib/crypto");
 const { fail } = require("../lib/errors");
+const { refuseDemo } = require("../lib/graph");
 const { runSystem, runTenant } = require("../lib/tenant");
 const queue = require("./queue");
 
@@ -19,6 +20,7 @@ const fill = (text, data) => String(text || "").replace(/\{\{?(\w+)\}?\}/g, (m, 
 async function whatsapp(org, { to, body, template, params = [], language = "bn" }) {
   const n = await WhatsAppNumber.findOne({ organizationId: org, status: "Connected" }).select("+token").lean();
   if (!n) throw fail(400, "WhatsApp is not connected");
+  refuseDemo(n.phoneNumberId);
   const number = String(to).replace(/\D/g, "").replace(/^0(1\d{9})$/, "880$1");
   const message = template ? { type: "template", template: { name: template, language: { code: language }, components: params.length ? [{ type: "body", parameters: params.map((text) => ({ type: "text", text: String(text) })) }] : [] } } : { type: "text", text: { body: String(body).slice(0, 4000) } };
   const res = await fetch(`${process.env.FB_GRAPH_URL || "https://graph.facebook.com"}/${META.GRAPH_VERSION}/${n.phoneNumberId}/messages`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${decrypt(n.token)}` }, body: JSON.stringify({ messaging_product: "whatsapp", to: number, ...message }), signal: AbortSignal.timeout(20000) });

@@ -1,6 +1,6 @@
 // Connected accounts: what each one may do (checked one by one), its health, and its organic numbers (SRS 7.2, 7.13).
 const { SocialAccount, CapabilityMatrix, MetaConnection, AdAccount, ContentItem, InsightSnapshot, WhatsAppNumber, BusinessPortfolio } = require("../models");
-const { graph, graphAll } = require("../lib/graph");
+const { graph, graphAll, isDemo } = require("../lib/graph");
 const { encrypt, decrypt } = require("../lib/crypto");
 const { fail } = require("../lib/errors");
 const { META } = require("../config");
@@ -30,6 +30,7 @@ async function scopesOf(org, token) {
 
 // One asset: token, permissions, abilities
 async function checkAccount(org, a) {
+  if (isDemo(a.accountId)) return a;
   if (a.health === "Disconnected") return a; // only connecting again ends this
   const before = a.health;
   try {
@@ -52,6 +53,7 @@ async function checkAll(org) {
   const rows = await SocialAccount.find({ organizationId: org, platform: { $in: ["Facebook", "Instagram"] } }).select("+accessToken");
   for (const a of rows) await checkAccount(org, a);
   for (const w of await WhatsAppNumber.find({ organizationId: org }).select("+token")) {
+    if (isDemo(w.phoneNumberId)) continue;
     try { const r = await graph(`/${w.phoneNumberId}`, { token: decrypt(w.token), params: { fields: "display_phone_number,verified_name,quality_rating" } }); Object.assign(w, { status: "Connected", display: r.display_phone_number || w.display, name: r.verified_name || w.name, lastError: "" }); } catch (e) { Object.assign(w, { status: stateOf(e.message), lastError: e.message }); }
     await w.save();
   }
@@ -98,6 +100,7 @@ async function syncOrganic(org) {
   const day = new Date().toISOString().slice(0, 10);
   const put = (level, metaId, accountId, d, set) => InsightSnapshot.updateOne({ organizationId: org, level, metaId, day: d, breakdown: "" }, { $set: { kind: "organic", accountId, source: "meta", verified: true, syncedAt: new Date(), ...set } }, { upsert: true });
   for (const a of await SocialAccount.find({ organizationId: org, status: "active" }).select("+accessToken")) {
+    if (isDemo(a.accountId)) continue;
     if (a.capabilities?.insights && !a.capabilities.insights.ok) continue;
     const token = decrypt(a.accessToken);
     try {
