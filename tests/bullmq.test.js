@@ -1,6 +1,5 @@
 // The stack WITHOUT n8n (SRS WF-LIC-01): all 36 workflows on the backend's own BullMQ driver.   npm run test:bullmq
-// Start it first: docker compose -p marketingflow-ai-v2 -f docker-compose.yml -f docker-compose.bullmq.yml up -d
-// and stop the n8n containers. Needs SANDBOX_MODE=on and ALLOW_SIGNUP=on.
+// Needs ORCHESTRATION_ENGINE=bullmq (the default), no n8n container of this stack, SANDBOX_MODE=on and ALLOW_SIGNUP=on.
 const { test, before } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("child_process");
@@ -15,7 +14,7 @@ before(() => s.start());
 test("n8n is not there and not used", async () => {
   assert.equal((await s.call("GET", "/api/automation")).engine, "bullmq");
   assert.doesNotMatch(docker("ps", "--format", "{{.Names}}"), /^mf2-n8n/m, "no n8n container of this stack runs");
-  assert.equal(docker("exec", "mf2-worker", "printenv", "N8N_WEBHOOK_URL").trim(), "");
+  assert.match(inWorker(`console.log(JSON.stringify(require("./src/config").N8N.WEBHOOK_URL))`), /^""$/m);
 });
 
 test("all 36 workflows finish with real data", async () => {

@@ -7,7 +7,7 @@
 | `SANDBOX_MODE=off`, `AI_BENCHMARK_GATE=on`, `ALLOW_SIGNUP` as wanted | `.env` |
 | `PUBLIC_BASE_URL` (https) and a reverse proxy / tunnel in front of `mf2-web` | `.env` |
 | Super Admin has two-step login; `SEED_ADMIN_PASSWORD` changed in the app and emptied in `.env` | Workspace → Security |
-| n8n: either `ORCHESTRATION_ENGINE=bullmq` without n8n, or a written licence confirmation (SRS 12.4) | N8N_LICENSING_AND_COMPLIANCE.md |
+| `ORCHESTRATION_ENGINE=bullmq` (default, no n8n), or `n8n` with a written licence confirmation (SRS 12.4) | N8N_LICENSING_AND_COMPLIANCE.md |
 | n8n (if used): owner account made, editor not public, `N8N_ENCRYPTION_KEY` in a safe place | http://localhost:5679, `.env` |
 | Meta Business Verification and App Review | developers.facebook.com |
 | SMTP, payment gateways, couriers set to live | `.env`, Payments → Gateways, Fulfilment → Couriers |
@@ -39,7 +39,7 @@ Point-in-time: keep the oplog (`mongodump --oplog` nightly + oplog tailing) or u
 | AI answers go to people, "No AI model is running" | `docker logs mf2-ollama`, `docker exec mf2-ollama ollama ps`; chats, orders and inventory keep working |
 | n8n down | Nothing is lost: steps run in the worker. After it is back nothing has to be done |
 | n8n up, workflow missing or inactive | `docker compose -p marketingflow-ai-v2 up n8n-init` installs and publishes it again |
-| n8n must go | start with `docker-compose.bullmq.yml`, see N8N_LICENSING_AND_COMPLIANCE.md |
+| n8n must go | `ORCHESTRATION_ENGINE=bullmq`, see N8N_LICENSING_AND_COMPLIANCE.md |
 | Automation → Problems grows | open the error, fix the cause, press Retry |
 | Posts fail with "token" | Setup → Health → the account → Connect again |
 | A number at Meta is restricted | the Health page shows it; automation for it stops; use Meta Business Support |

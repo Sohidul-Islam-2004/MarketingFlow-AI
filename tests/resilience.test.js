@@ -48,7 +48,9 @@ test("AC 21: the model is changed by configuration only", async () => {
   assert.ok(other, "a second model is registered");
   await admin.put("/api/admin/ai/routes/content.caption", { modelIds: [other._id] });
   try {
-    const r = await A.post("/api/marketing/generate", ask(`Closing day ${run}`));
+    let r;
+    // a small model's answer may break a rule (then the next model answers, as it should): it gets three topics
+    for (const topic of ["Closing day", "New shop hours", "Thank you, customers"]) { r = await A.post("/api/marketing/generate", ask(`${topic} ${run}`)); if (r.model === other.name) break; }
     console.log(`    ${now} -> ${r.model}`);
     assert.equal(r.model, other.name);
   } finally { await admin.put("/api/admin/ai/routes/content.caption", { modelIds: route?.modelIds || [] }); }

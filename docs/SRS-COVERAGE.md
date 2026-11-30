@@ -55,8 +55,8 @@
 | AI-COST-01 … 04 | Done | |
 | AI-BENCH-01 … 04 | See BENCHMARK.md | Harness and gate done. Content needs human ratings |
 | 12.2 workflows | Done, tested | 36 of 36 through one metadata-driven loop in n8n (27 nodes), HMAC both ways |
-| WF-03 queue mode | Done, tested | n8n + worker + PostgreSQL on Redis in the default stack; workflow and credentials are installed by `n8n-init`. One host (see NFR-SCALE) |
-| 12.4 n8n licence (WF-LIC-01) | Done by the documented alternative, tested | `ORCHESTRATION_ENGINE=bullmq`: 36 of 36 without n8n, see N8N_LICENSING_AND_COMPLIANCE.md. Written confirmation is **not obtained** and is needed before production with `n8n` |
+| WF-03 queue mode | Done, tested | With `ORCHESTRATION_ENGINE=n8n`: n8n + worker + PostgreSQL on Redis. Not started by default (licence, next row); workflow and credentials are installed by `n8n-init`. One host (see NFR-SCALE) |
+| 12.4 n8n licence (WF-LIC-01) | Done by the documented alternative, tested | `ORCHESTRATION_ENGINE=bullmq` is the default: 36 of 36 without n8n, see N8N_LICENSING_AND_COMPLIANCE.md. Written confirmation is **not obtained** and is needed before production with `n8n` |
 | FR-DATA-01, 02 | Partial | Retention and indexes yes; no time partitions in MongoDB |
 | FR-API-01, 02 | Done, tested | `/api/v1`, `/api/openapi.json` |
 | Languages, accessibility | Partial | Bangla / English for the menu and main words, some detail pages are English only. No formal accessibility audit |

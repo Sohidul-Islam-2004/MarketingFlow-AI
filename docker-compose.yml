@@ -4,9 +4,11 @@
 # Host ports are chosen so this stack can run next to the older "marketingflow-ai" stack (3000, 4000, 5678, 6379…).
 # Only the web app is published. MongoDB, Redis, MinIO and the AI runtime are private (SRS AI-INF-03, NFR-SCALE-01).
 #
-# n8n runs in queue mode with its own worker (SRS WF-03): http://localhost:5679, this computer only.
-# More capacity: docker compose -p marketingflow-ai-v2 up -d --scale n8n-worker=3   (remove its container_name first)
-# Without any n8n (SRS WF-LIC-01): docker compose -p marketingflow-ai-v2 -f docker-compose.yml -f docker-compose.bullmq.yml up -d
+# Workflows (.env): ORCHESTRATION_ENGINE=bullmq (default) = only the backend, no n8n container (SRS WF-LIC-01).
+# ORCHESTRATION_ENGINE=n8n = also n8n in queue mode with its own worker (SRS WF-03): http://localhost:5679, this computer
+# only; production needs n8n's written confirmation first (docs/N8N_LICENSING_AND_COMPLIANCE.md). .env passes the engine on
+# as COMPOSE_PROFILES, so the one setting also decides if the n8n containers start.
+# More n8n capacity: --scale n8n-worker=3   (remove its container_name first)
 name: marketingflow-ai-v2
 
 x-app-env: &app-env
@@ -17,7 +19,7 @@ x-app-env: &app-env
   OLLAMA_URL: http://ollama:11434
   S3_ENDPOINT: http://minio:9000
   S3_BUCKET: marketingflow-v2
-  ORCHESTRATION_ENGINE: ${ORCHESTRATION_ENGINE:-n8n}
+  ORCHESTRATION_ENGINE: ${ORCHESTRATION_ENGINE:-bullmq}
   N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-http://n8n:5678/webhook/marketingflow-v2}
   N8N_HEALTH_URL: ${N8N_HEALTH_URL:-http://n8n:5678/healthz}
 
@@ -124,6 +126,7 @@ services:
   # ----- n8n in queue mode (SRS WF-03): main = editor, timers, webhooks; worker = runs the executions -----
   # It is on its own network: it reaches the app, Redis and its own database, not MongoDB, MinIO or the AI servers.
   n8n-postgres:
+    profiles: [n8n]
     image: postgres:16-alpine
     container_name: mf2-n8n-postgres
     restart: unless-stopped
@@ -133,6 +136,7 @@ services:
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U n8n"], interval: 5s, timeout: 5s, retries: 20 }
 
   n8n:
+    profiles: [n8n]
     image: &n8n-image n8nio/n8n:2.47.3
     container_name: mf2-n8n
     restart: unless-stopped
@@ -165,6 +169,7 @@ services:
     healthcheck: &n8n-health { test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5678/healthz/readiness >/dev/null"], interval: 10s, timeout: 5s, retries: 20, start_period: 40s }
 
   n8n-worker:
+    profiles: [n8n]
     image: *n8n-image
     container_name: mf2-n8n-worker
     restart: unless-stopped
@@ -177,6 +182,7 @@ services:
 
   # Puts the credentials and the workflow into n8n, publishes it, and ends
   n8n-init:
+    profiles: [n8n]
     image: *n8n-image
     container_name: mf2-n8n-init
     restart: "no"
