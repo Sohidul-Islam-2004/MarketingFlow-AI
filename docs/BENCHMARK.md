@@ -24,6 +24,7 @@ Run `6b0c6925445b3b3368138f47`, finished 2026-11-30, 132 requests, one at a time
 - Support is measured per model call. A whole chat answer can need several calls and a tool: 5–18 s were seen on this machine. The 8 s limit is therefore not proven for full conversations.
 - The Support gate has no limit for handoff or grounding. About 1 in 12 was wrong: keep handoff and "suggest only" for sensitive topics.
 - Invented numbers are counted on the raw answer. The gateway blocks or flags them before anyone sees the text.
+- The Ollama tag `qwen3:4b` is the Thinking-2507 variant: without an enforced JSON schema it writes its reasoning as the answer. Every task therefore has a schema or JSON mode, also the n8n agent (`agentSchema`).
 - Bangla long texts are weak with this model. Mistakes repeat words and contain cut JSON.
 
 ## Not measured

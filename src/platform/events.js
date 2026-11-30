@@ -2,10 +2,11 @@
 //   1. runs the shop's own automation rules (no AI, no n8n)
 //   2. starts the workflows that listen to it (data/workflows.js) in n8n, signed with HMAC
 // n8n only orders the steps: every step calls back into this backend, which owns tokens, rules and all outside APIs
-// (SRS 12.1). When n8n can't be reached the same steps run here, so nothing stops (SRS 16 Availability).
+// (SRS 12.1). ORCHESTRATION_ENGINE=bullmq: n8n is not used at all, every step is a BullMQ job (advance). The same jobs
+// take over when n8n can't be reached, so nothing stops (SRS 16 Availability).
 const crypto = require("crypto");
 const { WorkflowRun, WorkflowDefinition, AutomationRule, DeadLetter } = require("../models");
-const { N8N } = require("../config");
+const { N8N, ORCHESTRATION_ENGINE } = require("../config");
 const queue = require("./queue");
 const { runSystem, runTenant } = require("../lib/tenant");
 const { WORKFLOWS } = require("../data/workflows");
@@ -39,19 +40,20 @@ async function emit(org, event, payload = {}, { id = null } = {}) {
 async function startRun(org, w, event, payload, idemKey) {
   let run;
   try {
-    run = await runTenant(org, () => WorkflowRun.create({ organizationId: org, workflowKey: w.key, event, idemKey, payload, engine: w.engine }));
+    run = await runTenant(org, () => WorkflowRun.create({ organizationId: org, workflowKey: w.key, event, idemKey, payload, engine: w.engine === "backend" ? "bullmq" : ORCHESTRATION_ENGINE }));
   } catch (e) { if (e.code === 11000) return null; throw e; }
   await queue.enqueue("automation", "dispatch", { org, id: run._id }, { id: `run:${run._id}` });
   return run;
 }
 
-// Sends a run to n8n. Three tries (queue), then the steps run here.
+// Sends a run to n8n. Three tries (queue), then the steps run here. With ORCHESTRATION_ENGINE=bullmq always here.
 async function dispatch({ org, id }, job) {
   const run = await WorkflowRun.findOne({ _id: id, organizationId: org });
   if (!run || !["queued", "retry"].includes(run.status)) return;
   const def = (await definitions()).find((d) => d.key === run.workflowKey);
   run.attempts += 1;
-  if (N8N.WEBHOOK_URL && N8N.TRIGGER_SECRET && def?.engine !== "backend") {
+  const viaN8n = ORCHESTRATION_ENGINE === "n8n" && N8N.WEBHOOK_URL && N8N.TRIGGER_SECRET && def?.engine !== "backend";
+  if (viaN8n) {
     try {
       const body = JSON.stringify({ workflow: run.workflowKey, executionId: run._id, tenantId: org, event: run.event, payload: run.payload, steps: def?.steps || [] });
       const ts = String(Date.now());
@@ -68,25 +70,55 @@ async function dispatch({ org, id }, job) {
       await run.save();
       if (job && job.attemptsMade + 1 < 3) throw e;
     }
-  }
-  await runHere(org, id);
+  } else await run.save();
+  await runHere(org, id, viaN8n ? "backend" : "bullmq"); // "backend" = took over from n8n
 }
 
-// The same steps, in this process
-async function runHere(org, id) {
-  const run = await WorkflowRun.findOneAndUpdate({ _id: id, organizationId: org, status: { $in: ["queued", "retry", "sent"] } }, { status: "running", engine: "backend" }, { new: true }).lean();
-  if (!run) return null;
-  const def = WORKFLOWS.find((w) => w.key === run.workflowKey);
-  try {
-    for (const step of def?.steps || []) {
-      const r = await runStep(org, id, step);
-      if (r?.stop) break;
-    }
-    return finish(org, id, { status: "succeeded" });
-  } catch (e) {
-    await finish(org, id, { status: "failed", error: e.message });
-    return null;
+/* ---------- the native driver: one BullMQ job for each step ---------- */
+// Claims the run and queues its first unfinished step. Only one claim wins.
+async function runHere(org, id, engine = "backend") {
+  const run = await WorkflowRun.findOneAndUpdate({ _id: id, organizationId: org, status: { $in: ["queued", "retry", "sent"] } }, { status: "running", engine }, { new: true }).lean();
+  if (run) await queueStep(org, run);
+  return run;
+}
+// The job's name is the run, its try and how far it is: a step is never queued twice, and a retry of the run gets new names
+const queueStep = (org, run, extra = "") => queue.enqueue("automation", "advance", { org, id: run._id }, { id: `adv:${run._id}:${run.attempts}:${(run.steps || []).filter((s) => s.ok).length}${extra}`, attempts: 3 });
+
+// One step, then the next one is queued. A failing step is tried 3 times with growing pauses; a worker that dies in the
+// middle leaves the job in the queue, and the run goes on after its last finished step.
+async function advance({ org, id }, job) {
+  const run = await WorkflowRun.findOne({ _id: id, organizationId: org, status: "running" }).select("attempts").lean();
+  if (!run) return;
+  const next = await nextStep(org, id);
+  if (next.lane === "done") return finish(org, id, { status: "succeeded" });
+  if (next.lane === "unknown") return finish(org, id, { status: "failed", error: next.error });
+  try { await stepOnce(org, id, next.step); } catch (e) {
+    const hopeless = e.permanent || (e.status >= 400 && e.status < 500 && e.status !== 429 && e.status !== 409);
+    if (!job || hopeless || job.attemptsMade + 1 >= (job.opts?.attempts || 1)) return finish(org, id, { status: "failed", error: e.message });
+    throw e;
   }
+  await queueStep(org, await WorkflowRun.findOne({ _id: id, organizationId: org }).select("attempts steps").lean());
+}
+
+// Runs nobody finishes (Redis lost its jobs, a worker was killed): they go on from where they were. Every 10 minutes.
+async function recoverRuns(minutes = 30) {
+  const rows = await runSystem(() => WorkflowRun.find({ status: { $in: ["queued", "retry", "sent", "running"] }, updatedAt: { $lt: new Date(Date.now() - minutes * 60e3) }, createdAt: { $gt: new Date(Date.now() - 86400e3) } }).select("organizationId status attempts steps").limit(200).lean());
+  for (const r of rows) await runTenant(r.organizationId, async () => {
+    if (r.status === "running") { await WorkflowRun.updateOne({ _id: r._id, organizationId: r.organizationId }, { updatedAt: new Date() }); await queueStep(r.organizationId, r, `:r${Date.now()}`); }
+    else if (r.status === "sent") await runHere(r.organizationId, r._id);
+    else await queue.enqueue("automation", "dispatch", { org: r.organizationId, id: r._id });
+  }).catch((e) => console.warn("recover run:", e.message));
+  return rows.length;
+}
+
+// A step never runs twice at the same time, whoever asks (n8n's retry, n8n and the queue, two workers): the second one
+// waits and gets the first one's result (WF-02)
+async function stepOnce(org, id, step, input = {}) {
+  for (const end = Date.now() + 240e3; Date.now() < end; await new Promise((r) => setTimeout(r, 1000))) {
+    const out = await queue.withLock(`step:${id}:${step}`, 30e3, () => runStep(org, id, step, input));
+    if (out !== null) return out;
+  }
+  throw Object.assign(new Error("This step is still running"), { status: 409 });
 }
 
 // One step of a run. Called by n8n (POST /internal/n8n/step) or runHere. A step that is done is not done twice.
@@ -109,6 +141,25 @@ async function runStep(org, id, step, input = {}) {
     await WorkflowRun.updateOne({ _id: id, organizationId: org }, { $push: { steps: { step, ok: false, error: e.message, ms: Date.now() - started, at: new Date() } } });
     throw e;
   }
+}
+
+// What n8n does next in a run. The order of the steps is only in data/workflows.js; n8n holds no list of its own.
+//   { lane: "step", step }                  run this step
+//   { lane: <AI task>, step, task, aiUser } ask the AI Gateway first, then run the step with the text
+//   { lane: "done" }                        no step left, or a step found nothing to do (stop)
+//   { lane: "unknown", error }              not a workflow of ours
+// A run that is tried again goes on after its last finished step.
+async function nextStep(org, id, workflow = null) {
+  const run = await WorkflowRun.findOne({ _id: id, organizationId: org }).select("workflowKey steps").lean();
+  if (!run) throw Object.assign(new Error("Unknown execution"), { status: 404 });
+  const def = WORKFLOWS.find((w) => w.key === run.workflowKey);
+  if (!def || (workflow !== null && workflow !== run.workflowKey)) return { lane: "unknown", error: `Unknown workflow ${String(workflow ?? run.workflowKey).slice(0, 60)}` };
+  const ok = (run.steps || []).filter((s) => s.ok);
+  const step = ok.some((s) => s.output?.stop) ? null : def.steps.find((s) => !ok.some((o) => o.step === s));
+  if (!step) return { lane: "done" };
+  if (def.ai?.before !== step) return { lane: "step", step };
+  const { aiUser } = Object.assign({}, ...ok.map((s) => s.output || {})); // made by our own step, never taken from the event
+  return aiUser ? { lane: def.ai.task, step, task: def.ai.task, aiUser } : { lane: "step", step };
 }
 
 async function finish(org, id, { status, output = null, error = "", n8nExecutionId = "" }) {
@@ -142,6 +193,7 @@ async function runRules({ org, event, payload }) {
 
 queue.handle("automation", "rules", runRules);
 queue.handle("automation", "dispatch", dispatch);
+queue.handle("automation", "advance", advance);
 queue.handle("automation", "watch", async ({ org, id }) => { const r = await WorkflowRun.findOne({ _id: id, organizationId: org }).select("status").lean(); if (r?.status === "sent") await runHere(org, id); });
 
-module.exports = { sign, verify, seed, emit, startRun, dispatch, runHere, runStep, finish, retry, definitions, runRules };
+module.exports = { sign, verify, seed, emit, startRun, dispatch, runHere, advance, recoverRuns, stepOnce, runStep, nextStep, finish, retry, definitions, runRules };

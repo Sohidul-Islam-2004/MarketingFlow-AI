@@ -29,7 +29,9 @@ const TASKS = {
   "support.suggest": { cap: "chat", credits: 1, cache: 0, family: "support", temperature: 0.4, maxTokens: 600 },
   "support.summary": { cap: "chat", credits: 1, cache: 0, family: "support", temperature: 0.2, maxTokens: 250, system: `Summarise a customer conversation for the staff member who takes it over: what the customer wants, what was promised, what is still open. 2-3 sentences in English. ${JSON_ONLY}`, schema: obj({ summary: S, wants: S }) },
   "knowledge.extract": { cap: "generate", credits: 1, cache: 86400, family: "support", temperature: 0.1, maxTokens: 900 },
-  "agent.chat": { cap: "chat", credits: 1, cache: 0, family: "support", temperature: 0.3, maxTokens: 700 }, // n8n agent nodes, through /internal/ai/v1
+  // n8n agent nodes, through /internal/ai/v1. lookup = what to search with the agent's tool; the answer is always JSON, so
+  // a model that thinks aloud can't send its thoughts to a customer
+  "agent.chat": { cap: "chat", credits: 1, cache: 0, family: "support", temperature: 0.3, maxTokens: 400, agentSchema: obj({ lookup: S, reply: S, needsHuman: B }) },
 
   // ----- explaining numbers that code calculated -----
   "report.narrative": { cap: "generate", credits: 1, cache: 3600, family: "analysis", temperature: 0.3, maxTokens: 500, system: `Explain a marketing or sales report to a small business owner in plain words. Use only the numbers given, exactly as given. Never calculate new numbers. Mention the caveats. 4-6 sentences. ${JSON_ONLY}`, schema: obj({ summary: S, highlights: arr(S, 4), caveats: arr(S, 4) }) },

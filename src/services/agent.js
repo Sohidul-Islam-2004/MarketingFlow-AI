@@ -541,8 +541,11 @@ async function checkAndSend(org, conv, aiText, question) {
   const facts = await liveFacts(org, question);
   const found = await knowledge.search(org, question);
   const d = V.parseJSON(aiText);
-  const reply = String(d?.reply ?? d?.output ?? (d ? "" : aiText)).trim().slice(0, 1500);
-  const bad = !reply ? ["empty"] : groundingProblems({ reply }, `${facts.text}\n${found.facts.map((f) => f.text).join("\n")}`);
+  // Only the agreed JSON is an answer. Anything else (a model thinking aloud, an error text) is never shown to a customer:
+  // our own pipeline answers instead.
+  if (!d || typeof d !== "object" || (typeof d.reply !== "string" && !d.needsHuman)) { await answerNow(org, conv, question); return { sent: true, by: "backend", reason: "the agent's text was not in the agreed format" }; }
+  const reply = String(d.reply || "").trim().slice(0, 1500);
+  const bad = !reply ? (d.needsHuman ? [] : ["empty"]) : groundingProblems({ reply }, `${facts.text}\n${found.facts.map((f) => f.text).join("\n")}`);
   if (d?.needsHuman || bad.length) { await handToHuman(org, conv, bad.length ? `Answer rejected: ${bad.join("; ")}` : "The AI asked for a person", settings.ai.handoffMessage); return { sent: false, reason: bad.join("; ") || "handoff" }; }
   const m = await messenger.reply(org, conv, "ai", reply);
   m.meta = { via: "n8n agent", sources: found.facts.slice(0, 3).map((f) => f.id) };

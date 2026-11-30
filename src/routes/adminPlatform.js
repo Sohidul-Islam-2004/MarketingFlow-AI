@@ -16,7 +16,7 @@ const benchmark = require("../ai/benchmark");
 const { TASKS } = require("../ai/tasks");
 const queue = require("../platform/queue");
 const storage = require("../platform/storage");
-const { N8N, AI } = require("../config");
+const { N8N, AI, ORCHESTRATION_ENGINE } = require("../config");
 
 const log = (req, action, o = {}) => audit("platform", action, { actor: req.user, ip: req.ip, ...o });
 
@@ -158,10 +158,10 @@ router.post("/ai/benchmark/:id/rate/:resultId", handle(async (req, res) => { con
 
 /* ---------- platform health ---------- */
 router.get("/health", handle(async (req, res) => {
-  const n8n = N8N.HEALTH_URL ? await fetch(N8N.HEALTH_URL, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false) : null;
+  const n8n = ORCHESTRATION_ENGINE === "n8n" && N8N.HEALTH_URL ? await fetch(N8N.HEALTH_URL, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false) : null;
   const since = new Date(Date.now() - 86400e3);
   const [runs, dead, webhooks, publish, accounts, outbound] = await Promise.all([M.WorkflowRun.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: { s: "$status", e: "$engine" }, n: { $sum: 1 } } }]), M.DeadLetter.countDocuments({ status: "open" }), M.WebhookEvent.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: "$status", n: { $sum: 1 } } }]), M.PublishingAttempt.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: "$ok", n: { $sum: 1 } } }]), M.SocialAccount.aggregate([{ $group: { _id: "$health", n: { $sum: 1 } } }]), M.OutboundMessage.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: { c: "$channel", s: "$status" }, n: { $sum: 1 } } }])]);
-  res.json({ database: true, redis: queue.redis ? queue.redis.status === "ready" : null, storage: await storage.health(), n8n, ai: registry.snapshot(), queues: await queue.health(), runs, dead, webhooks, publish, accounts, outbound });
+  res.json({ engine: ORCHESTRATION_ENGINE, database: true, redis: queue.redis ? queue.redis.status === "ready" : null, storage: await storage.health(), n8n, ai: registry.snapshot(), queues: await queue.health(), runs, dead, webhooks, publish, accounts, outbound });
 }));
 router.get("/audit", handle(async (req, res) => res.json(await M.AuditLog.find(req.query.org ? { organizationId: String(req.query.org) } : {}).sort({ createdAt: -1 }).limit(300).lean())));
 router.get("/workflows", handle(async (req, res) => res.json(await M.WorkflowDefinition.find().sort({ key: 1 }).lean())));

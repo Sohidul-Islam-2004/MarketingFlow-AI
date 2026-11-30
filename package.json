@@ -14,6 +14,7 @@
     "test:e2e": "node --test --test-concurrency=1 tests/e2e.test.js",
     "test": "npm run lint && npm run check:paid-ai && npm run test:unit",
     "test:resilience": "node --test tests/resilience.test.js",
+    "test:bullmq": "node --test --test-concurrency=1 tests/bullmq.test.js",
     "test:n8n": "node --test --test-concurrency=1 tests/n8n.test.js",
     "n8n:build": "node scripts/build-n8n.js",
     "seed": "node scripts/seed-products.js"

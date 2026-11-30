@@ -254,11 +254,12 @@ approvalRoutes.post("/:id/comment", handle(async (req, res) => {
 /* ---------- /api/automation ---------- */
 const automation = express.Router();
 const { ACTIONS } = require("../services/workflowSteps");
+const { ORCHESTRATION_ENGINE } = require("../config");
 const { WORKFLOWS } = require("../data/workflows");
 const EVENTS = [...new Set([...WORKFLOWS.map((w) => w.event).filter(Boolean), "order.created", "order.completed", "product.created", "delivery.failed", "payment.failed", "refund.processed", "lead.stage"])].sort();
 automation.get("/", handle(async (req, res) => {
   const [rules, runs, dead, defs, counts] = await Promise.all([M.AutomationRule.find({ organizationId: req.org }).sort({ order: 1 }).lean(), M.WorkflowRun.find({ organizationId: req.org }).sort({ createdAt: -1 }).limit(100).lean(), M.DeadLetter.find({ organizationId: req.org, status: "open" }).sort({ createdAt: -1 }).limit(100).lean(), M.WorkflowDefinition.find().sort({ key: 1 }).lean(), M.WorkflowRun.aggregate([{ $match: { organizationId: req.org, createdAt: { $gte: new Date(Date.now() - 7 * 86400e3) } } }, { $group: { _id: { k: "$workflowKey", s: "$status" }, n: { $sum: 1 } } }])]);
-  res.json({ rules, runs, dead, workflows: defs.map((d) => ({ ...d, counts: Object.fromEntries(counts.filter((c) => c._id.k === d.key).map((c) => [c._id.s, c.n])) })), events: EVENTS, actions: Object.keys(ACTIONS) });
+  res.json({ engine: ORCHESTRATION_ENGINE, rules, runs, dead, workflows: defs.map((d) => ({ ...d, counts: Object.fromEntries(counts.filter((c) => c._id.k === d.key).map((c) => [c._id.s, c.n])) })), events: EVENTS, actions: Object.keys(ACTIONS) });
 }));
 crud(automation, "/rules", M.AutomationRule, { fields: ["name", "event", "conditions", "actions", "enabled", "order"], required: ["name", "event"], before: (d) => { if (d.event && !EVENTS.includes(d.event)) throw fail(400, "Unknown event"); if ((d.actions || []).some((a) => !ACTIONS[a.type])) throw fail(400, "Unknown action"); if (d.actions && !d.actions.length) throw fail(400, "Add an action"); } });
 automation.post("/runs/:id/retry", handle(async (req, res) => res.json(await events.retry(req.org, req.params.id))));

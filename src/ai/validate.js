@@ -84,4 +84,13 @@ function claimsIn(text, { allowed = "", forbidden = [], prohibited = [] } = {}) 
 
 const textsOf = (v) => (typeof v === "string" ? [v] : Array.isArray(v) ? v.flatMap(textsOf) : v && typeof v === "object" ? Object.values(v).flatMap(textsOf) : []);
 
-module.exports = { untrusted, INJECTION_RULE, INJECTION_SIGNS, maskPII, parseJSON, checkSchema, detectLanguage, languageOk, amountsIn, percentsIn, ungrounded, claimsIn, textsOf };
+// An answer that only repeats the customer's own words, or what we said before ("YOU: …" lines of the chat)
+const plain = (s) => String(s).toLowerCase().replace(/[^\p{L}\p{M}\p{N}]+/gu, " ").trim();
+function parrots(reply, given) {
+  const r = plain(reply);
+  if (r.length < 12) return false;
+  const said = [...String(given).matchAll(/<untrusted[^>]*>([\s\S]*?)<\/untrusted>/g)].map((m) => m[1]).concat([...String(given).matchAll(/^YOU: (.+)$/gm)].map((m) => m[1])).map(plain);
+  return said.some((x) => x.length >= 12 && (x.includes(r) || (r.includes(x) && x.length > r.length * 0.7)));
+}
+
+module.exports = { parrots, untrusted, INJECTION_RULE, INJECTION_SIGNS, maskPII, parseJSON, checkSchema, detectLanguage, languageOk, amountsIn, percentsIn, ungrounded, claimsIn, textsOf };

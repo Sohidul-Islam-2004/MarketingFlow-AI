@@ -4,9 +4,9 @@
 # Host ports are chosen so this stack can run next to the older "marketingflow-ai" stack (3000, 4000, 5678, 6379…).
 # Only the web app is published. MongoDB, Redis, MinIO and the AI runtime are private (SRS AI-INF-03, NFR-SCALE-01).
 #
-# n8n: by default the app uses the n8n that already runs on http://localhost:5678 (host.docker.internal:5678).
-# To run a dedicated n8n in queue mode with its own workers (SRS WF-03) instead:
-#   docker compose -p marketingflow-ai-v2 --profile n8n up -d     -> http://localhost:5679
+# n8n runs in queue mode with its own worker (SRS WF-03): http://localhost:5679, this computer only.
+# More capacity: docker compose -p marketingflow-ai-v2 up -d --scale n8n-worker=3   (remove its container_name first)
+# Without any n8n (SRS WF-LIC-01): docker compose -p marketingflow-ai-v2 -f docker-compose.yml -f docker-compose.bullmq.yml up -d
 name: marketingflow-ai-v2
 
 x-app-env: &app-env
@@ -17,15 +17,16 @@ x-app-env: &app-env
   OLLAMA_URL: http://ollama:11434
   S3_ENDPOINT: http://minio:9000
   S3_BUCKET: marketingflow-v2
-  N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-http://host.docker.internal:5678/webhook/marketingflow-v2}
-  N8N_HEALTH_URL: ${N8N_HEALTH_URL:-http://host.docker.internal:5678/healthz}
+  ORCHESTRATION_ENGINE: ${ORCHESTRATION_ENGINE:-n8n}
+  N8N_WEBHOOK_URL: ${N8N_WEBHOOK_URL:-http://n8n:5678/webhook/marketingflow-v2}
+  N8N_HEALTH_URL: ${N8N_HEALTH_URL:-http://n8n:5678/healthz}
 
 x-app: &app
   image: marketingflow-ai-v2-app
   restart: unless-stopped
   env_file: .env
   extra_hosts: ["host.docker.internal:host-gateway"]
-  networks: [core, ai]
+  networks: [core, ai, flow]
 
 services:
   mongo:
@@ -50,7 +51,7 @@ services:
     # noeviction: BullMQ needs it. The AI cache uses TTLs.
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes: [redis_data:/data]
-    networks: [core]
+    networks: [core, flow]
     healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, timeout: 5s, retries: 20 }
 
   minio:
@@ -120,55 +121,80 @@ services:
       web: { condition: service_healthy }
     healthcheck: { test: ["CMD", "node", "docker/healthcheck.js"], interval: 10s, timeout: 5s, retries: 15, start_period: 25s }
 
-  # ----- optional dedicated n8n (profile "n8n"): queue mode, main + worker -----
+  # ----- n8n in queue mode (SRS WF-03): main = editor, timers, webhooks; worker = runs the executions -----
+  # It is on its own network: it reaches the app, Redis and its own database, not MongoDB, MinIO or the AI servers.
   n8n-postgres:
-    profiles: [n8n]
     image: postgres:16-alpine
     container_name: mf2-n8n-postgres
     restart: unless-stopped
     environment: { POSTGRES_USER: n8n, POSTGRES_PASSWORD: "${N8N_DB_PASSWORD:-}", POSTGRES_DB: n8n }
     volumes: [n8n_pg_data:/var/lib/postgresql/data]
-    networks: [core]
+    networks: [flow]
     healthcheck: { test: ["CMD-SHELL", "pg_isready -U n8n"], interval: 5s, timeout: 5s, retries: 20 }
 
   n8n:
-    profiles: [n8n]
-    image: n8nio/n8n:latest
+    image: &n8n-image n8nio/n8n:2.47.3
     container_name: mf2-n8n
     restart: unless-stopped
     environment: &n8n-env
       EXECUTIONS_MODE: queue
+      OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS: "true"
       QUEUE_BULL_REDIS_HOST: redis
+      QUEUE_BULL_REDIS_PORT: "6379"
       QUEUE_BULL_REDIS_DB: "2"
+      QUEUE_HEALTH_CHECK_ACTIVE: "true"
       DB_TYPE: postgresdb
       DB_POSTGRESDB_HOST: n8n-postgres
       DB_POSTGRESDB_USER: n8n
       DB_POSTGRESDB_PASSWORD: ${N8N_DB_PASSWORD:-}
       DB_POSTGRESDB_DATABASE: n8n
       N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY:-}
-      WEBHOOK_URL: http://localhost:5679/
+      N8N_WEBHOOK_URL: http://localhost:5679/
       GENERIC_TIMEZONE: Asia/Dhaka
-    ports: ["5679:5678"]
-    extra_hosts: ["host.docker.internal:host-gateway"]
-    networks: [core]
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_SECURE_COOKIE: "false" # only reachable on this computer, see ports
+    ports: ["127.0.0.1:5679:5678"]
+    volumes: &n8n-volumes [n8n_data:/home/node/.n8n]
+    networks: [flow]
     depends_on:
       n8n-postgres: { condition: service_healthy }
       redis: { condition: service_healthy }
+    healthcheck: &n8n-health { test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:5678/healthz/readiness >/dev/null"], interval: 10s, timeout: 5s, retries: 20, start_period: 40s }
 
   n8n-worker:
-    profiles: [n8n]
-    image: n8nio/n8n:latest
+    image: *n8n-image
     container_name: mf2-n8n-worker
     restart: unless-stopped
     command: worker --concurrency=10
     environment: *n8n-env
-    extra_hosts: ["host.docker.internal:host-gateway"]
-    networks: [core]
-    depends_on: { n8n: { condition: service_started } }
+    volumes: *n8n-volumes
+    networks: [flow]
+    depends_on: { n8n: { condition: service_healthy } }
+    healthcheck: *n8n-health
+
+  # Puts the credentials and the workflow into n8n, publishes it, and ends
+  n8n-init:
+    image: *n8n-image
+    container_name: mf2-n8n-init
+    restart: "no"
+    entrypoint: ["node", "/init/n8n-init.js"]
+    environment:
+      <<: *n8n-env
+      N8N_TRIGGER_SECRET: ${N8N_TRIGGER_SECRET}
+      N8N_CALLBACK_SECRET: ${N8N_CALLBACK_SECRET}
+    volumes:
+      - ./docker/n8n-init.js:/init/n8n-init.js:ro
+      - ./n8n/MarketingFlow-AI-V2.json:/init/MarketingFlow-AI-V2.json:ro
+    networks: [flow]
+    depends_on: { n8n: { condition: service_healthy } }
 
 networks:
   core:
   ai:
+  flow:
 
 volumes:
   uploads:
@@ -177,3 +203,4 @@ volumes:
   minio_data:
   ollama_data:
   n8n_pg_data:
+  n8n_data:

@@ -122,11 +122,14 @@ if (require.main === module) {
   connectDB()
     .then(async () => {
       await seedAll();
-      app.listen(config.PORT, () => {
+      const server = app.listen(config.PORT, () => {
         console.log(`🚀 Running on http://localhost:${config.PORT}`);
         runSystem(registerWebhooks); // tells Meta where to send messages/comments (no manual dashboard step)
         health.started();
       });
+      // longer than proxies and n8n keep a connection: otherwise it is closed just when they use it again (ECONNRESET)
+      server.keepAliveTimeout = 75e3;
+      server.headersTimeout = 80e3;
       require("./src/ai/registry").watch();
       if (config.JOBS_ON) await startJobs();
     })

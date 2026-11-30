@@ -5,13 +5,29 @@
   "isArchived": false,
   "nodes": [
     {
-      "id": "00000000-0000-4000-8000-000000000001",
+      "id": "fd3b849b-2d1f-4396-8c00-69329416d8ee",
+      "name": "Note Security",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1300,
+        -140
+      ],
+      "parameters": {
+        "content": "## 1 · Verify\nHMAC-SHA256 over `timestamp.body`, 5 minute replay window → **202** or **401**. Nothing runs before this.",
+        "width": 900,
+        "height": 520,
+        "color": 3
+      }
+    },
+    {
+      "id": "6ff25318-482c-44ba-8c4b-b9dc3e807bda",
       "name": "Backend Event",
       "type": "n8n-nodes-base.webhook",
       "typeVersion": 2,
       "position": [
-        -1200,
-        0
+        -1240,
+        80
       ],
       "parameters": {
         "httpMethod": "POST",
@@ -22,13 +38,13 @@
       "webhookId": "5f0c1a52-6f1d-4c7e-9a1b-0d2c3e4f5a6b"
     },
     {
-      "id": "00000000-0000-4000-8000-000000000002",
+      "id": "a3f95698-ebce-4975-8486-806d55415c28",
       "name": "Compute HMAC",
       "type": "n8n-nodes-base.crypto",
       "typeVersion": 2,
       "position": [
-        -980,
-        0
+        -1030,
+        80
       ],
       "parameters": {
         "action": "hmac",
@@ -45,13 +61,13 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000003",
+      "id": "182c29e4-4572-4d5b-8a5a-c1d1faacd504",
       "name": "Signature Valid And Fresh?",
       "type": "n8n-nodes-base.if",
       "typeVersion": 2.2,
       "position": [
-        -760,
-        0
+        -820,
+        80
       ],
       "parameters": {
         "conditions": {
@@ -88,29 +104,12 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000004",
-      "name": "Reject 401",
-      "type": "n8n-nodes-base.respondToWebhook",
-      "typeVersion": 1.1,
-      "position": [
-        -540,
-        220
-      ],
-      "parameters": {
-        "respondWith": "json",
-        "responseBody": "={{ JSON.stringify({ ok: false, error: \"invalid signature\" }) }}",
-        "options": {
-          "responseCode": 401
-        }
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000005",
+      "id": "816989b5-b7d3-4f62-8b5a-ef2009b3ac64",
       "name": "Accept 202",
       "type": "n8n-nodes-base.respondToWebhook",
       "typeVersion": 1.1,
       "position": [
-        -540,
+        -590,
         0
       ],
       "parameters": {
@@ -122,33 +121,110 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000006",
-      "name": "Verified Event",
+      "id": "8c0a12c2-0fc5-49a2-8027-719a3564ac64",
+      "name": "Reject 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        -590,
+        200
+      ],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: false, error: \"invalid signature\" }) }}",
+        "options": {
+          "responseCode": 401
+        }
+      }
+    },
+    {
+      "id": "bca14c95-1323-45cc-8f18-74a1da053712",
+      "name": "Note Engine",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -360,
+        -140
+      ],
+      "parameters": {
+        "content": "## 2 · Step engine (all 36 workflows of SRS 12.2)\nThe order of the steps is only in `src/data/workflows.js`. The backend answers with `next`: a step, an AI lane, `done` (also after an early `stop`) or `unknown`.\nA step that is done is not done twice; 3 tries.",
+        "width": 720,
+        "height": 520,
+        "color": 4
+      }
+    },
+    {
+      "id": "0b1ba035-483c-4744-8a25-73bcfdd2a5b3",
+      "name": "Load Pipeline",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -300,
+        80
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://web:3000/internal/n8n/plan",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ executionId: $json.body.executionId, workflow: $json.body.workflow }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "MfV2StepKeyHdr01",
+          "name": "MarketingFlow V2 – Backend key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueErrorOutput"
+    },
+    {
+      "id": "cd6d12a0-786e-49ca-83b1-c1961d3cd2ca",
+      "name": "Cursor",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        -320,
-        0
+        -90,
+        80
       ],
       "parameters": {
         "assignments": {
           "assignments": [
             {
               "id": "a0",
-              "name": "executionId",
-              "value": "={{ $('Backend Event').first().json.body.executionId }}",
+              "name": "lane",
+              "value": "={{ $json.next.lane }}",
               "type": "string"
             },
             {
               "id": "a1",
-              "name": "workflow",
-              "value": "={{ $('Backend Event').first().json.body.workflow }}",
+              "name": "step",
+              "value": "={{ $json.next.step || '' }}",
               "type": "string"
             },
             {
               "id": "a2",
-              "name": "event",
-              "value": "={{ $('Backend Event').first().json.body.event }}",
+              "name": "task",
+              "value": "={{ $json.next.task || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "a3",
+              "name": "aiUser",
+              "value": "={{ $json.next.aiUser || '' }}",
+              "type": "string"
+            },
+            {
+              "id": "a4",
+              "name": "error",
+              "value": "={{ $json.next.error || '' }}",
               "type": "string"
             }
           ]
@@ -157,13 +233,13 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000007",
-      "name": "Route Workflow",
+      "id": "0f535ffb-d816-4e3f-895a-e7d90756575d",
+      "name": "Next Action",
       "type": "n8n-nodes-base.switch",
       "typeVersion": 3.2,
       "position": [
-        -100,
-        0
+        130,
+        80
       ],
       "parameters": {
         "rules": {
@@ -178,9 +254,9 @@
                 },
                 "conditions": [
                   {
-                    "id": "r0",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-001",
+                    "id": "lane-step",
+                    "leftValue": "={{ $json.lane }}",
+                    "rightValue": "step",
                     "operator": {
                       "type": "string",
                       "operation": "equals"
@@ -190,7 +266,7 @@
                 "combinator": "and"
               },
               "renameOutput": true,
-              "outputKey": "WF-MKT-001"
+              "outputKey": "step"
             },
             {
               "conditions": {
@@ -202,9 +278,9 @@
                 },
                 "conditions": [
                   {
-                    "id": "r1",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-002",
+                    "id": "lane-classify.intent",
+                    "leftValue": "={{ $json.lane }}",
+                    "rightValue": "classify.intent",
                     "operator": {
                       "type": "string",
                       "operation": "equals"
@@ -214,7 +290,7 @@
                 "combinator": "and"
               },
               "renameOutput": true,
-              "outputKey": "WF-MKT-002"
+              "outputKey": "classify.intent"
             },
             {
               "conditions": {
@@ -226,9 +302,9 @@
                 },
                 "conditions": [
                   {
-                    "id": "r2",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-003",
+                    "id": "lane-lead.qualify",
+                    "leftValue": "={{ $json.lane }}",
+                    "rightValue": "lead.qualify",
                     "operator": {
                       "type": "string",
                       "operation": "equals"
@@ -238,7 +314,7 @@
                 "combinator": "and"
               },
               "renameOutput": true,
-              "outputKey": "WF-MKT-003"
+              "outputKey": "lead.qualify"
             },
             {
               "conditions": {
@@ -250,9 +326,9 @@
                 },
                 "conditions": [
                   {
-                    "id": "r3",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-004",
+                    "id": "lane-report.narrative",
+                    "leftValue": "={{ $json.lane }}",
+                    "rightValue": "report.narrative",
                     "operator": {
                       "type": "string",
                       "operation": "equals"
@@ -262,7 +338,7 @@
                 "combinator": "and"
               },
               "renameOutput": true,
-              "outputKey": "WF-MKT-004"
+              "outputKey": "report.narrative"
             },
             {
               "conditions": {
@@ -274,9 +350,9 @@
                 },
                 "conditions": [
                   {
-                    "id": "r4",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-005",
+                    "id": "lane-agent.chat",
+                    "leftValue": "={{ $json.lane }}",
+                    "rightValue": "agent.chat",
                     "operator": {
                       "type": "string",
                       "operation": "equals"
@@ -286,777 +362,33 @@
                 "combinator": "and"
               },
               "renameOutput": true,
-              "outputKey": "WF-MKT-005"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r5",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-006",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-006"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r6",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-007",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-007"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r7",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-008",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-008"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r8",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-009",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-009"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r9",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-010",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-010"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r10",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-011",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-011"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r11",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-012",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-012"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r12",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-013",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-013"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r13",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-014",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-014"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r14",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-015",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-015"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r15",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-016",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-016"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r16",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-017",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-017"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r17",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-MKT-018",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-MKT-018"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r18",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-001",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-001"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r19",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-002",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-002"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r20",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-003",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-003"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r21",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-004",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-004"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r22",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-005",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-005"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r23",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-006",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-006"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r24",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-007",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-007"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r25",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-008",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-008"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r26",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-009",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-009"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r27",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-010",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-010"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r28",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-011",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-011"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r29",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-012",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-012"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r30",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-013",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-013"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r31",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-014",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-014"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r32",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-015",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-015"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r33",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-COM-016",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-COM-016"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r34",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-SYS-001",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-SYS-001"
-            },
-            {
-              "conditions": {
-                "options": {
-                  "caseSensitive": true,
-                  "leftValue": "",
-                  "typeValidation": "strict",
-                  "version": 2
-                },
-                "conditions": [
-                  {
-                    "id": "r35",
-                    "leftValue": "={{ $json.workflow }}",
-                    "rightValue": "WF-SYS-002",
-                    "operator": {
-                      "type": "string",
-                      "operation": "equals"
-                    }
-                  }
-                ],
-                "combinator": "and"
-              },
-              "renameOutput": true,
-              "outputKey": "WF-SYS-002"
+              "outputKey": "agent.chat"
             }
           ]
         },
         "options": {
           "fallbackOutput": "extra",
-          "renameFallbackOutput": "unknown"
+          "renameFallbackOutput": "done / unknown"
         }
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000008",
-      "name": "WF-MKT-001 · accounts.check",
+      "id": "10af7124-4ee3-4653-884e-968f6141143f",
+      "name": "Run Step",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        240,
-        -4140
+        1240,
+        80
       ],
       "parameters": {
         "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
+        "url": "http://web:3000/internal/n8n/step",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'accounts.check' }) }}",
+        "jsonBody": "={{ JSON.stringify({ executionId: $('Backend Event').first().json.body.executionId, step: $('Cursor').first().json.step, input: { aiText: $json.aiText || '' } }) }}",
         "options": {
           "timeout": 300000
         }
@@ -1073,565 +405,35 @@
       "onError": "continueErrorOutput"
     },
     {
-      "id": "00000000-0000-4000-8000-000000000009",
-      "name": "WF-MKT-001 · accounts.notify",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        -4140
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'accounts.notify' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000010",
-      "name": "Note WF-MKT-001",
+      "id": "9ec0666c-fa2f-4413-8ea4-2e81079254bc",
+      "name": "Note AI",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
-        160,
-        -4200
+        400,
+        -580
       ],
       "parameters": {
-        "content": "**WF-MKT-001 Account Health** · every 6h",
-        "width": 2300,
-        "height": 200,
-        "color": 7
+        "content": "## 3 · AI lanes (WF-MKT-007, WF-MKT-009, WF-MKT-013, WF-COM-016)\nOnly where language must be understood. One model node → **our AI Gateway** (self-hosted, no paid provider): model = `task@execution`. The gateway adds the versioned prompt and checks schema, language and amounts. The AI failed → empty text → the backend uses rules, a template or a person.",
+        "width": 760,
+        "height": 1180,
+        "color": 5
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000011",
-      "name": "WF-MKT-002 · content.plan",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -3910
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'content.plan' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000012",
-      "name": "WF-MKT-002 · content.tasks",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        -3910
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'content.tasks' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000013",
-      "name": "Note WF-MKT-002",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -3970
-      ],
-      "parameters": {
-        "content": "**WF-MKT-002 Content Brief** · brief.created",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000014",
-      "name": "WF-MKT-003 · content.generate",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -3680
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'content.generate' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000015",
-      "name": "WF-MKT-003 · creative.variants",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        -3680
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'creative.variants' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000016",
-      "name": "Note WF-MKT-003",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -3740
-      ],
-      "parameters": {
-        "content": "**WF-MKT-003 Content Generation** · brief.approved",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000017",
-      "name": "WF-MKT-004 · approval.route",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -3450
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'approval.route' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000018",
-      "name": "WF-MKT-004 · approval.remind",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        -3450
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'approval.remind' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000019",
-      "name": "Note WF-MKT-004",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -3510
-      ],
-      "parameters": {
-        "content": "**WF-MKT-004 Approval Routing** · approval.requested · every 1h",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000020",
-      "name": "WF-MKT-005 · post.validate",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -3220
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'post.validate' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000021",
-      "name": "WF-MKT-005 · post.publish",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        -3220
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'post.publish' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000022",
-      "name": "WF-MKT-005 · post.status",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        800,
-        -3220
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'post.status' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000023",
-      "name": "Note WF-MKT-005",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -3280
-      ],
-      "parameters": {
-        "content": "**WF-MKT-005 Social Media Scheduling** · post.due",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000024",
-      "name": "WF-MKT-006 · post.classify_failure",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -2990
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'post.classify_failure' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000025",
-      "name": "WF-MKT-006 · post.notify_failure",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        -2990
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'post.notify_failure' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000026",
-      "name": "Note WF-MKT-006",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -3050
-      ],
-      "parameters": {
-        "content": "**WF-MKT-006 Publish Failure** · post.failed",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000027",
-      "name": "WF-MKT-007 · comment.prepare",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -2760
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'comment.prepare' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000028",
-      "name": "WF-MKT-007 · needs AI?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        520,
-        -2760
-      ],
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "c0",
-              "leftValue": "={{ !$json.stop && !!$json.aiUser }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000029",
-      "name": "WF-MKT-007 · AI Gateway model",
+      "id": "c79efe60-c8c4-40a4-8463-d98e72cb6600",
+      "name": "AI Gateway Model",
       "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
       "typeVersion": 1.3,
       "position": [
-        740,
-        -2650
+        460,
+        420
       ],
       "parameters": {
         "model": {
           "__rl": true,
           "mode": "id",
-          "value": "={{ 'classify.intent@' + $('Verified Event').first().json.executionId }}"
+          "value": "={{ $('Cursor').first().json.task + '@' + $('Backend Event').first().json.body.executionId }}"
         },
         "responsesApiEnabled": false,
         "options": {
@@ -1647,13 +449,36 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000030",
-      "name": "WF-MKT-007 · LLM Chain",
+      "id": "a3fe0318-8d83-4517-805d-c18980200d1b",
+      "name": "AI Text",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        980,
+        -220
+      ],
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "a0",
+              "name": "aiText",
+              "value": "={{ typeof $json.output === 'string' ? $json.output : typeof $json.text === 'string' ? $json.text : '' }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      }
+    },
+    {
+      "id": "9e11b434-fe47-4cbd-8f99-e9c8724b1581",
+      "name": "WF-MKT-007 · classify.intent",
       "type": "@n8n/n8n-nodes-langchain.chainLlm",
       "typeVersion": 1.7,
       "position": [
-        760,
-        -2760
+        620,
+        -420
       ],
       "parameters": {
         "promptType": "define",
@@ -1671,397 +496,13 @@
       "onError": "continueErrorOutput"
     },
     {
-      "id": "00000000-0000-4000-8000-000000000031",
-      "name": "WF-MKT-007 · no AI text",
-      "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
-      "position": [
-        960,
-        -2870
-      ],
-      "parameters": {
-        "assignments": {
-          "assignments": [
-            {
-              "id": "a0",
-              "name": "output",
-              "value": "",
-              "type": "string"
-            }
-          ]
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000032",
-      "name": "WF-MKT-007 · AI text",
-      "type": "n8n-nodes-base.noOp",
-      "typeVersion": 1,
-      "position": [
-        1020,
-        -2760
-      ],
-      "parameters": {}
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000033",
-      "name": "WF-MKT-007 · comment.classify",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        1080,
-        -2760
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'comment.classify', input: { aiText: $json.output || $json.text || '' } }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000034",
-      "name": "WF-MKT-007 · comment.reply",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        1360,
-        -2760
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'comment.reply' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000035",
-      "name": "Note WF-MKT-007",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -2820
-      ],
-      "parameters": {
-        "content": "**WF-MKT-007 Comment Moderation** · comment.unclear · AI via our gateway",
-        "width": 2300,
-        "height": 200,
-        "color": 5
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000036",
-      "name": "WF-MKT-008 · lead.retrieve",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -2530
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'lead.retrieve' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000037",
-      "name": "WF-MKT-008 · lead.crm",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        -2530
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'lead.crm' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000038",
-      "name": "WF-MKT-008 · lead.score_rules",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        800,
-        -2530
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'lead.score_rules' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000039",
-      "name": "WF-MKT-008 · lead.assign",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        1080,
-        -2530
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'lead.assign' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000040",
-      "name": "WF-MKT-008 · lead.notify",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        1360,
-        -2530
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'lead.notify' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000041",
-      "name": "Note WF-MKT-008",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -2590
-      ],
-      "parameters": {
-        "content": "**WF-MKT-008 Facebook Lead Collection** · lead.received",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000042",
-      "name": "WF-MKT-009 · lead.prepare",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -2300
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'lead.prepare' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000043",
-      "name": "WF-MKT-009 · needs AI?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        520,
-        -2300
-      ],
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "c0",
-              "leftValue": "={{ !$json.stop && !!$json.aiUser }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000044",
-      "name": "WF-MKT-009 · AI Gateway model",
-      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
-      "typeVersion": 1.3,
-      "position": [
-        740,
-        -2190
-      ],
-      "parameters": {
-        "model": {
-          "__rl": true,
-          "mode": "id",
-          "value": "={{ 'lead.qualify@' + $('Verified Event').first().json.executionId }}"
-        },
-        "responsesApiEnabled": false,
-        "options": {
-          "timeout": 240000,
-          "maxRetries": 1
-        }
-      },
-      "credentials": {
-        "openAiApi": {
-          "id": "MfV2AiGateway001",
-          "name": "MarketingFlow V2 – AI Gateway (self-hosted)"
-        }
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000045",
-      "name": "WF-MKT-009 · LLM Chain",
+      "id": "9841b394-46ac-42e1-8f5f-b23dfcd91965",
+      "name": "WF-MKT-009 · lead.qualify",
       "type": "@n8n/n8n-nodes-langchain.chainLlm",
       "typeVersion": 1.7,
       "position": [
-        760,
-        -2300
+        620,
+        -220
       ],
       "parameters": {
         "promptType": "define",
@@ -2079,365 +520,13 @@
       "onError": "continueErrorOutput"
     },
     {
-      "id": "00000000-0000-4000-8000-000000000046",
-      "name": "WF-MKT-009 · no AI text",
-      "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
-      "position": [
-        960,
-        -2410
-      ],
-      "parameters": {
-        "assignments": {
-          "assignments": [
-            {
-              "id": "a0",
-              "name": "output",
-              "value": "",
-              "type": "string"
-            }
-          ]
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000047",
-      "name": "WF-MKT-009 · AI text",
-      "type": "n8n-nodes-base.noOp",
-      "typeVersion": 1,
-      "position": [
-        1020,
-        -2300
-      ],
-      "parameters": {}
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000048",
-      "name": "WF-MKT-009 · lead.ai_intent",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        1080,
-        -2300
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'lead.ai_intent', input: { aiText: $json.output || $json.text || '' } }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000049",
-      "name": "WF-MKT-009 · lead.stage",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        1360,
-        -2300
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'lead.stage' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000050",
-      "name": "Note WF-MKT-009",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -2360
-      ],
-      "parameters": {
-        "content": "**WF-MKT-009 Lead Qualification** · lead.scored · AI via our gateway",
-        "width": 2300,
-        "height": 200,
-        "color": 5
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000051",
-      "name": "WF-MKT-010 · followup.send",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -2070
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'followup.send' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000052",
-      "name": "Note WF-MKT-010",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -2130
-      ],
-      "parameters": {
-        "content": "**WF-MKT-010 Automated Follow-up** · every 1h",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000053",
-      "name": "WF-MKT-011 · budget.thresholds",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -1840
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'budget.thresholds' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000054",
-      "name": "Note WF-MKT-011",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -1900
-      ],
-      "parameters": {
-        "content": "**WF-MKT-011 Spend Alert** · spend.synced",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000055",
-      "name": "WF-MKT-012 · budget.pacing",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -1610
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'budget.pacing' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000056",
-      "name": "Note WF-MKT-012",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -1670
-      ],
-      "parameters": {
-        "content": "**WF-MKT-012 Pacing Monitor** · insights.synced",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000057",
-      "name": "WF-MKT-013 · report.build",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -1380
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'report.build' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000058",
-      "name": "WF-MKT-013 · needs AI?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        520,
-        -1380
-      ],
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "c0",
-              "leftValue": "={{ !$json.stop && !!$json.aiUser }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000059",
-      "name": "WF-MKT-013 · AI Gateway model",
-      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
-      "typeVersion": 1.3,
-      "position": [
-        740,
-        -1270
-      ],
-      "parameters": {
-        "model": {
-          "__rl": true,
-          "mode": "id",
-          "value": "={{ 'report.narrative@' + $('Verified Event').first().json.executionId }}"
-        },
-        "responsesApiEnabled": false,
-        "options": {
-          "timeout": 240000,
-          "maxRetries": 1
-        }
-      },
-      "credentials": {
-        "openAiApi": {
-          "id": "MfV2AiGateway001",
-          "name": "MarketingFlow V2 – AI Gateway (self-hosted)"
-        }
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000060",
-      "name": "WF-MKT-013 · LLM Chain",
+      "id": "efac88be-8fda-4984-8d35-5a87ff734f2b",
+      "name": "WF-MKT-013 · report.narrative",
       "type": "@n8n/n8n-nodes-langchain.chainLlm",
       "typeVersion": 1.7,
       "position": [
-        760,
-        -1380
+        620,
+        -20
       ],
       "parameters": {
         "promptType": "define",
@@ -2455,1533 +544,13 @@
       "onError": "continueErrorOutput"
     },
     {
-      "id": "00000000-0000-4000-8000-000000000061",
-      "name": "WF-MKT-013 · no AI text",
-      "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
-      "position": [
-        960,
-        -1490
-      ],
-      "parameters": {
-        "assignments": {
-          "assignments": [
-            {
-              "id": "a0",
-              "name": "output",
-              "value": "",
-              "type": "string"
-            }
-          ]
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000062",
-      "name": "WF-MKT-013 · AI text",
-      "type": "n8n-nodes-base.noOp",
-      "typeVersion": 1,
-      "position": [
-        1020,
-        -1380
-      ],
-      "parameters": {}
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000063",
-      "name": "WF-MKT-013 · report.narrative",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        1080,
-        -1380
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'report.narrative', input: { aiText: $json.output || $json.text || '' } }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000064",
-      "name": "WF-MKT-013 · report.send",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        1360,
-        -1380
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'report.send' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000065",
-      "name": "Note WF-MKT-013",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -1440
-      ],
-      "parameters": {
-        "content": "**WF-MKT-013 Campaign Reporting** · every daily · AI via our gateway",
-        "width": 2300,
-        "height": 200,
-        "color": 5
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000066",
-      "name": "WF-MKT-014 · ads.detect",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -1150
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'ads.detect' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000067",
-      "name": "WF-MKT-014 · ads.digest",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        -1150
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'ads.digest' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000068",
-      "name": "Note WF-MKT-014",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -1210
-      ],
-      "parameters": {
-        "content": "**WF-MKT-014 Optimisation Digest** · every daily",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000069",
-      "name": "WF-MKT-015 · campaign.notify_end",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -920
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'campaign.notify_end' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000070",
-      "name": "WF-MKT-015 · campaign.final_report",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        -920
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'campaign.final_report' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000071",
-      "name": "Note WF-MKT-015",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -980
-      ],
-      "parameters": {
-        "content": "**WF-MKT-015 Campaign End** · campaign.ended",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000072",
-      "name": "WF-MKT-016 · experiment.statistics",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -690
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'experiment.statistics' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000073",
-      "name": "WF-MKT-016 · experiment.summary",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        -690
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'experiment.summary' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000074",
-      "name": "Note WF-MKT-016",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -750
-      ],
-      "parameters": {
-        "content": "**WF-MKT-016 A/B Review** · experiment.ready",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000075",
-      "name": "WF-MKT-017 · approval.client_notify",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -460
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'approval.client_notify' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000076",
-      "name": "Note WF-MKT-017",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -520
-      ],
-      "parameters": {
-        "content": "**WF-MKT-017 Agency Approval** · approval.client",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000077",
-      "name": "WF-MKT-018 · analytics.anomalies",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        -230
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'analytics.anomalies' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000078",
-      "name": "Note WF-MKT-018",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -290
-      ],
-      "parameters": {
-        "content": "**WF-MKT-018 Marketing Performance Monitoring** · every daily",
-        "width": 2300,
-        "height": 200,
-        "color": 7
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000079",
-      "name": "WF-COM-001 · crm.normalise",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        0
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'crm.normalise' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000080",
-      "name": "WF-COM-001 · crm.segment",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        0
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'crm.segment' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000081",
-      "name": "Note WF-COM-001",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        -60
-      ],
-      "parameters": {
-        "content": "**WF-COM-001 CRM Data Processing** · customer.created",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000082",
-      "name": "WF-COM-002 · notify.email",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        230
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'notify.email' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000083",
-      "name": "Note WF-COM-002",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        170
-      ],
-      "parameters": {
-        "content": "**WF-COM-002 Email Notifications** · notify.email",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000084",
-      "name": "WF-COM-003 · notify.whatsapp",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        460
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'notify.whatsapp' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000085",
-      "name": "Note WF-COM-003",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        400
-      ],
-      "parameters": {
-        "content": "**WF-COM-003 WhatsApp Notifications** · notify.whatsapp",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000086",
-      "name": "WF-COM-004 · order.check_stock",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        690
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'order.check_stock' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000087",
-      "name": "WF-COM-004 · order.invoice",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        690
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'order.invoice' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000088",
-      "name": "WF-COM-004 · order.notify",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        800,
-        690
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'order.notify' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000089",
-      "name": "Note WF-COM-004",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        630
-      ],
-      "parameters": {
-        "content": "**WF-COM-004 Order Confirmation** · order.confirmed",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000090",
-      "name": "WF-COM-005 · order.notify_expired",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        920
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'order.notify_expired' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000091",
-      "name": "Note WF-COM-005",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        860
-      ],
-      "parameters": {
-        "content": "**WF-COM-005 Reservation Expiry** · order.reservation_expired",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000092",
-      "name": "WF-COM-006 · payment.verify",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        1150
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'payment.verify' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000093",
-      "name": "WF-COM-006 · payment.fulfil",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        1150
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'payment.fulfil' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000094",
-      "name": "Note WF-COM-006",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        1090
-      ],
-      "parameters": {
-        "content": "**WF-COM-006 Payment Confirmation** · payment.confirmed",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000095",
-      "name": "WF-COM-007 · shipment.tracking",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        1380
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'shipment.tracking' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000096",
-      "name": "WF-COM-007 · shipment.notify",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        1380
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'shipment.notify' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000097",
-      "name": "Note WF-COM-007",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        1320
-      ],
-      "parameters": {
-        "content": "**WF-COM-007 Shipment & Tracking** · order.shipped",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000098",
-      "name": "WF-COM-008 · feedback.ask",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        1610
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'feedback.ask' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000099",
-      "name": "Note WF-COM-008",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        1550
-      ],
-      "parameters": {
-        "content": "**WF-COM-008 Delivery Feedback** · order.delivered",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000100",
-      "name": "WF-COM-009 · return.eligibility",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        1840
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'return.eligibility' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000101",
-      "name": "WF-COM-009 · return.route",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        1840
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'return.route' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000102",
-      "name": "Note WF-COM-009",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        1780
-      ],
-      "parameters": {
-        "content": "**WF-COM-009 Return Processing** · return.requested",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000103",
-      "name": "WF-COM-010 · stock.alert",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        2070
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'stock.alert' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000104",
-      "name": "WF-COM-010 · stock.requisition",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        2070
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'stock.requisition' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000105",
-      "name": "Note WF-COM-010",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        2010
-      ],
-      "parameters": {
-        "content": "**WF-COM-010 Low Stock / Reorder** · stock.low",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000106",
-      "name": "WF-COM-011 · inventory.sync",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        2300
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'inventory.sync' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000107",
-      "name": "WF-COM-011 · inventory.discrepancy",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        520,
-        2300
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'inventory.discrepancy' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000108",
-      "name": "Note WF-COM-011",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        2240
-      ],
-      "parameters": {
-        "content": "**WF-COM-011 Inventory Sync & Discrepancy** · every 2h",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000109",
-      "name": "WF-COM-012 · risk.task",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        2530
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'risk.task' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000110",
-      "name": "Note WF-COM-012",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        2470
-      ],
-      "parameters": {
-        "content": "**WF-COM-012 Risk Review** · order.held",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000111",
-      "name": "WF-COM-013 · support.alert",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        2760
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'support.alert' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000112",
-      "name": "Note WF-COM-013",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        2700
-      ],
-      "parameters": {
-        "content": "**WF-COM-013 Unanswered Message** · message.unanswered",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000113",
-      "name": "WF-COM-014 · cart.followup",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        2990
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'cart.followup' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000114",
-      "name": "Note WF-COM-014",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        2930
-      ],
-      "parameters": {
-        "content": "**WF-COM-014 Abandoned Cart** · every 1h",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000115",
-      "name": "WF-COM-015 · retention.run",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        3220
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'retention.run' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000116",
-      "name": "Note WF-COM-015",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        3160
-      ],
-      "parameters": {
-        "content": "**WF-COM-015 Customer Re-engagement** · every daily",
-        "width": 2300,
-        "height": 200,
-        "color": 4
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000117",
-      "name": "WF-COM-016 · support.context",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        3450
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'support.context' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000118",
-      "name": "WF-COM-016 · needs AI?",
-      "type": "n8n-nodes-base.if",
-      "typeVersion": 2.2,
-      "position": [
-        520,
-        3450
-      ],
-      "parameters": {
-        "conditions": {
-          "options": {
-            "caseSensitive": true,
-            "leftValue": "",
-            "typeValidation": "loose",
-            "version": 2
-          },
-          "conditions": [
-            {
-              "id": "c0",
-              "leftValue": "={{ !$json.stop && !!$json.aiUser }}",
-              "rightValue": true,
-              "operator": {
-                "type": "boolean",
-                "operation": "true",
-                "singleValue": true
-              }
-            }
-          ],
-          "combinator": "and"
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000119",
-      "name": "WF-COM-016 · AI Gateway model",
-      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
-      "typeVersion": 1.3,
-      "position": [
-        740,
-        3560
-      ],
-      "parameters": {
-        "model": {
-          "__rl": true,
-          "mode": "id",
-          "value": "={{ 'agent.chat@' + $('Verified Event').first().json.executionId }}"
-        },
-        "responsesApiEnabled": false,
-        "options": {
-          "timeout": 240000,
-          "maxRetries": 1
-        }
-      },
-      "credentials": {
-        "openAiApi": {
-          "id": "MfV2AiGateway001",
-          "name": "MarketingFlow V2 – AI Gateway (self-hosted)"
-        }
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000120",
-      "name": "WF-COM-016 · AI Agent",
+      "id": "f7bf6986-4e1b-4c22-8755-7fe41467987e",
+      "name": "WF-COM-016 · agent.chat",
       "type": "@n8n/n8n-nodes-langchain.agent",
       "typeVersion": 2.2,
       "position": [
-        760,
-        3450
+        620,
+        180
       ],
       "parameters": {
         "promptType": "define",
@@ -3995,23 +564,23 @@
       "onError": "continueErrorOutput"
     },
     {
-      "id": "00000000-0000-4000-8000-000000000121",
+      "id": "ad2646d3-dfc1-46ad-886c-fe24b1bee9d8",
       "name": "search_shop_knowledge",
       "type": "n8n-nodes-base.httpRequestTool",
       "typeVersion": 4.2,
       "position": [
-        920,
-        3560
+        760,
+        420
       ],
       "parameters": {
         "toolDescription": "Searches the approved facts of this shop (delivery, returns, payment, opening hours, address, warranty). Input: a short question.",
         "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/knowledge",
+        "url": "http://web:3000/internal/n8n/knowledge",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
         "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, query: $fromAI('query', 'what to look up', 'string') }) }}",
+        "jsonBody": "={{ JSON.stringify({ executionId: $('Backend Event').first().json.body.executionId, query: $fromAI('query', 'what to look up', 'string') }) }}",
         "options": {}
       },
       "credentials": {
@@ -4022,278 +591,29 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000122",
-      "name": "WF-COM-016 · no AI text",
-      "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
-      "position": [
-        960,
-        3340
-      ],
-      "parameters": {
-        "assignments": {
-          "assignments": [
-            {
-              "id": "a0",
-              "name": "output",
-              "value": "",
-              "type": "string"
-            }
-          ]
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000123",
-      "name": "WF-COM-016 · AI text",
-      "type": "n8n-nodes-base.noOp",
-      "typeVersion": 1,
-      "position": [
-        1020,
-        3450
-      ],
-      "parameters": {}
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000124",
-      "name": "WF-COM-016 · support.answer",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        1080,
-        3450
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'support.answer', input: { aiText: $json.output || $json.text || '' } }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000125",
-      "name": "Note WF-COM-016",
+      "id": "ed1fe8b3-2130-4948-83e2-2983fbf6285b",
+      "name": "Note Callback",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
-        160,
-        3390
+        1180,
+        260
       ],
       "parameters": {
-        "content": "**WF-COM-016 AI Support Reply** · message.needs_reply · AI via our gateway",
-        "width": 2300,
-        "height": 200,
-        "color": 5
+        "content": "## 4 · Signed callback\n`done` → SUCCEEDED. Unknown workflow or a step that failed 3 times → FAILED: a dead letter in the app (Automation → Problems).",
+        "width": 900,
+        "height": 300,
+        "color": 6
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000126",
-      "name": "WF-SYS-001 · webhooks.recover",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        3680
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'webhooks.recover' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000127",
-      "name": "Note WF-SYS-001",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        3620
-      ],
-      "parameters": {
-        "content": "**WF-SYS-001 Webhook Recovery** · every 15m",
-        "width": 2300,
-        "height": 200,
-        "color": 3
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000128",
-      "name": "WF-SYS-002 · knowledge.sync",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        240,
-        3910
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/step",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, step: 'knowledge.sync' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000,
-      "onError": "continueErrorOutput"
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000129",
-      "name": "Note WF-SYS-002",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        160,
-        3850
-      ],
-      "parameters": {
-        "content": "**WF-SYS-002 Knowledge Sync** · every 6h",
-        "width": 2300,
-        "height": 200,
-        "color": 3
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000130",
-      "name": "Mark Succeeded",
-      "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
-      "position": [
-        2700,
-        0
-      ],
-      "parameters": {
-        "assignments": {
-          "assignments": [
-            {
-              "id": "a0",
-              "name": "status",
-              "value": "SUCCEEDED",
-              "type": "string"
-            },
-            {
-              "id": "a1",
-              "name": "error",
-              "value": "",
-              "type": "string"
-            }
-          ]
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000131",
-      "name": "Describe Failure",
-      "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
-      "position": [
-        2700,
-        220
-      ],
-      "parameters": {
-        "assignments": {
-          "assignments": [
-            {
-              "id": "a0",
-              "name": "status",
-              "value": "FAILED",
-              "type": "string"
-            },
-            {
-              "id": "a1",
-              "name": "error",
-              "value": "={{ String($json.error?.message || $json.error?.description || $json.error || 'step failed').slice(0, 400) }}",
-              "type": "string"
-            }
-          ]
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000132",
-      "name": "Unknown Workflow",
-      "type": "n8n-nodes-base.set",
-      "typeVersion": 3.4,
-      "position": [
-        2700,
-        440
-      ],
-      "parameters": {
-        "assignments": {
-          "assignments": [
-            {
-              "id": "a0",
-              "name": "status",
-              "value": "FAILED",
-              "type": "string"
-            },
-            {
-              "id": "a1",
-              "name": "error",
-              "value": "={{ 'Unknown workflow ' + $json.workflow }}",
-              "type": "string"
-            }
-          ]
-        },
-        "options": {}
-      }
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000133",
+      "id": "8192ef7d-cb95-43e5-85df-ec07ca8fb3f4",
       "name": "Build Callback",
       "type": "n8n-nodes-base.set",
       "typeVersion": 3.4,
       "position": [
-        2960,
-        120
+        1240,
+        400
       ],
       "parameters": {
         "assignments": {
@@ -4307,7 +627,7 @@
             {
               "id": "a1",
               "name": "callbackBody",
-              "value": "={{ JSON.stringify({ executionId: $('Verified Event').first().json.executionId, status: $json.status, output: { workflow: $('Verified Event').first().json.workflow }, error: $json.error, n8nExecutionId: $execution.id }) }}",
+              "value": "={{ JSON.stringify({ executionId: $('Backend Event').first().json.body.executionId, status: $json.lane === 'done' ? 'SUCCEEDED' : 'FAILED', output: { workflow: $('Backend Event').first().json.body.workflow }, error: $json.lane === 'done' ? '' : String($json.error?.message || $json.error?.description || $json.error || 'step failed').slice(0, 400), n8nExecutionId: $execution.id }) }}",
               "type": "string"
             }
           ]
@@ -4316,13 +636,13 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000134",
+      "id": "5ea06f3a-a8c8-4132-802a-13df5a3622fd",
       "name": "Sign Callback",
       "type": "n8n-nodes-base.crypto",
       "typeVersion": 2,
       "position": [
-        3180,
-        120
+        1480,
+        400
       ],
       "parameters": {
         "action": "hmac",
@@ -4339,17 +659,17 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000135",
+      "id": "e9a283ea-2bd0-41ae-84ef-296b840c4e56",
       "name": "Report To Backend",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        3400,
-        120
+        1720,
+        400
       ],
       "parameters": {
         "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/callback",
+        "url": "http://web:3000/internal/n8n/callback",
         "sendHeaders": true,
         "headerParameters": {
           "parameters": [
@@ -4376,13 +696,60 @@
       "waitBetweenTries": 4000
     },
     {
-      "id": "00000000-0000-4000-8000-000000000136",
+      "id": "2348a3a9-7ec2-4947-8609-7719a27aefed",
+      "name": "Note Timers",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1300,
+        440
+      ],
+      "parameters": {
+        "content": "## 5 · Timers and errors\nEach timer tells the backend its period; the backend starts the due workflows for every shop, once per period.\nAn error of this workflow itself becomes a dead letter.",
+        "width": 900,
+        "height": 800,
+        "color": 7
+      }
+    },
+    {
+      "id": "0d43e9c0-bce9-4865-89b7-70f0a61415ab",
+      "name": "Start Due Workflows",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -960,
+        820
+      ],
+      "parameters": {
+        "method": "POST",
+        "url": "http://web:3000/internal/n8n/tick",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ cadence: $prevNode.name.replace('Every ', '') }) }}",
+        "options": {
+          "timeout": 300000
+        }
+      },
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "MfV2StepKeyHdr01",
+          "name": "MarketingFlow V2 – Backend key"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000
+    },
+    {
+      "id": "1622a167-d7f8-4311-8d0e-3ed58663dedc",
       "name": "Every 15m",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
-        -1200,
-        -1600
+        -1240,
+        580
       ],
       "parameters": {
         "rule": {
@@ -4396,44 +763,13 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000137",
-      "name": "Start 15m workflows",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        -980,
-        -1600
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/tick",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ cadence: '15m' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000138",
+      "id": "e04746cb-0d97-4bfb-85f1-724f55679829",
       "name": "Every 1h",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
-        -1200,
-        -1420
+        -1240,
+        700
       ],
       "parameters": {
         "rule": {
@@ -4447,44 +783,13 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000139",
-      "name": "Start 1h workflows",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        -980,
-        -1420
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/tick",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ cadence: '1h' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000140",
+      "id": "5860a147-0a44-4b1d-88f9-07a3d7c27fd1",
       "name": "Every 2h",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
-        -1200,
-        -1240
+        -1240,
+        820
       ],
       "parameters": {
         "rule": {
@@ -4498,44 +803,13 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000141",
-      "name": "Start 2h workflows",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        -980,
-        -1240
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/tick",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ cadence: '2h' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000142",
+      "id": "3a0fa79e-71fd-4c26-89a4-f7559b30bcee",
       "name": "Every 6h",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
-        -1200,
-        -1060
+        -1240,
+        940
       ],
       "parameters": {
         "rule": {
@@ -4549,44 +823,13 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000143",
-      "name": "Start 6h workflows",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        -980,
-        -1060
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/tick",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ cadence: '6h' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000144",
+      "id": "351ac45c-9777-4165-8bd6-164ae8385847",
       "name": "Every daily",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
-        -1200,
-        -880
+        -1240,
+        1060
       ],
       "parameters": {
         "rule": {
@@ -4601,59 +844,28 @@
       }
     },
     {
-      "id": "00000000-0000-4000-8000-000000000145",
-      "name": "Start daily workflows",
-      "type": "n8n-nodes-base.httpRequest",
-      "typeVersion": 4.2,
-      "position": [
-        -980,
-        -880
-      ],
-      "parameters": {
-        "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/tick",
-        "authentication": "genericCredentialType",
-        "genericAuthType": "httpHeaderAuth",
-        "sendBody": true,
-        "specifyBody": "json",
-        "jsonBody": "={{ JSON.stringify({ cadence: 'daily' }) }}",
-        "options": {
-          "timeout": 300000
-        }
-      },
-      "credentials": {
-        "httpHeaderAuth": {
-          "id": "MfV2StepKeyHdr01",
-          "name": "MarketingFlow V2 – Backend key"
-        }
-      },
-      "retryOnFail": true,
-      "maxTries": 3,
-      "waitBetweenTries": 3000
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000146",
+      "id": "fc205a2b-99b0-4870-81b8-0836f4164eb7",
       "name": "On Workflow Error",
       "type": "n8n-nodes-base.errorTrigger",
       "typeVersion": 1,
       "position": [
-        -1200,
-        620
+        -720,
+        820
       ],
       "parameters": {}
     },
     {
-      "id": "00000000-0000-4000-8000-000000000147",
+      "id": "532274a3-f3ad-404f-8613-1b27850f2342",
       "name": "Report Error",
       "type": "n8n-nodes-base.httpRequest",
       "typeVersion": 4.2,
       "position": [
-        -980,
-        620
+        -520,
+        820
       ],
       "parameters": {
         "method": "POST",
-        "url": "http://host.docker.internal:3100/internal/n8n/error",
+        "url": "http://web:3000/internal/n8n/error",
         "authentication": "genericCredentialType",
         "genericAuthType": "httpHeaderAuth",
         "sendBody": true,
@@ -4672,22 +884,6 @@
       "retryOnFail": true,
       "maxTries": 3,
       "waitBetweenTries": 3000
-    },
-    {
-      "id": "00000000-0000-4000-8000-000000000148",
-      "name": "About",
-      "type": "n8n-nodes-base.stickyNote",
-      "typeVersion": 1,
-      "position": [
-        -1260,
-        -420
-      ],
-      "parameters": {
-        "width": 900,
-        "height": 330,
-        "color": 6,
-        "content": "## MarketingFlow AI V2\nMade by `scripts/build-n8n.js` from `src/data/workflows.js` (SRS 12.2, 36 workflows).\n\n- **In:** POST /webhook/marketingflow-v2, HMAC-SHA256 over `timestamp.body`, 5 minutes replay window → 401 or 202.\n- **Steps:** every step calls the backend with the execution id. The backend owns tokens, rules, guardrails and every Meta / WhatsApp / payment / courier call. A step that is done is not done twice.\n- **AI:** the purple lanes use n8n AI nodes with **our self-hosted AI Gateway** (OpenAI format). No paid AI node.\n- **Out:** signed callback. Failures become a dead letter in the app (Automation → Problems).\n- n8n is orchestration only. If it is down, the backend runs the same steps."
-      }
     }
   ],
   "connections": {
@@ -4735,945 +931,61 @@
       "main": [
         [
           {
-            "node": "Verified Event",
+            "node": "Load Pipeline",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Verified Event": {
+    "Load Pipeline": {
       "main": [
         [
           {
-            "node": "Route Workflow",
+            "node": "Cursor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Callback",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Route Workflow": {
+    "Cursor": {
       "main": [
         [
           {
-            "node": "WF-MKT-001 · accounts.check",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-002 · content.plan",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-003 · content.generate",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-004 · approval.route",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-005 · post.validate",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-006 · post.classify_failure",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-007 · comment.prepare",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-008 · lead.retrieve",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-009 · lead.prepare",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-010 · followup.send",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-011 · budget.thresholds",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-012 · budget.pacing",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-013 · report.build",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-014 · ads.detect",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-015 · campaign.notify_end",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-016 · experiment.statistics",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-017 · approval.client_notify",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-018 · analytics.anomalies",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-001 · crm.normalise",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-002 · notify.email",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-003 · notify.whatsapp",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-004 · order.check_stock",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-005 · order.notify_expired",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-006 · payment.verify",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-007 · shipment.tracking",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-008 · feedback.ask",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-009 · return.eligibility",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-010 · stock.alert",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-011 · inventory.sync",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-012 · risk.task",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-013 · support.alert",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-014 · cart.followup",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-015 · retention.run",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-016 · support.context",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-SYS-001 · webhooks.recover",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-SYS-002 · knowledge.sync",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Unknown Workflow",
+            "node": "Next Action",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "WF-MKT-001 · accounts.check": {
+    "Next Action": {
       "main": [
         [
           {
-            "node": "WF-MKT-001 · accounts.notify",
+            "node": "Run Step",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-001 · accounts.notify": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
+            "node": "WF-MKT-007 · classify.intent",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-002 · content.plan": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-002 · content.tasks",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-002 · content.tasks": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-003 · content.generate": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-003 · creative.variants",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-003 · creative.variants": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-004 · approval.route": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-004 · approval.remind",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-004 · approval.remind": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-005 · post.validate": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-005 · post.publish",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-005 · post.publish": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-005 · post.status",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-005 · post.status": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-006 · post.classify_failure": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-006 · post.notify_failure",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-006 · post.notify_failure": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-007 · comment.prepare": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-007 · needs AI?",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-007 · AI Gateway model": {
-      "ai_languageModel": [
-        [
-          {
-            "node": "WF-MKT-007 · LLM Chain",
-            "type": "ai_languageModel",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-007 · needs AI?": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-007 · LLM Chain",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-007 · comment.classify",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-007 · LLM Chain": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-007 · AI text",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-007 · no AI text",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-007 · no AI text": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-007 · AI text",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-007 · AI text": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-007 · comment.classify",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-007 · comment.classify": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-007 · comment.reply",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-007 · comment.reply": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-008 · lead.retrieve": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-008 · lead.crm",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-008 · lead.crm": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-008 · lead.score_rules",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-008 · lead.score_rules": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-008 · lead.assign",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-008 · lead.assign": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-008 · lead.notify",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-008 · lead.notify": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-009 · lead.prepare": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-009 · needs AI?",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-009 · AI Gateway model": {
-      "ai_languageModel": [
-        [
-          {
-            "node": "WF-MKT-009 · LLM Chain",
-            "type": "ai_languageModel",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-009 · needs AI?": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-009 · LLM Chain",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-009 · lead.ai_intent",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-009 · LLM Chain": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-009 · AI text",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-MKT-009 · no AI text",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-009 · no AI text": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-009 · AI text",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-009 · AI text": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-009 · lead.ai_intent",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-009 · lead.ai_intent": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-009 · lead.stage",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-009 · lead.stage": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-010 · followup.send": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-011 · budget.thresholds": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-012 · budget.pacing": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-013 · report.build": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-013 · needs AI?",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-013 · AI Gateway model": {
-      "ai_languageModel": [
-        [
-          {
-            "node": "WF-MKT-013 · LLM Chain",
-            "type": "ai_languageModel",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-013 · needs AI?": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-013 · LLM Chain",
+            "node": "WF-MKT-009 · lead.qualify",
             "type": "main",
             "index": 0
           }
@@ -5684,43 +996,108 @@
             "type": "main",
             "index": 0
           }
-        ]
-      ]
-    },
-    "WF-MKT-013 · LLM Chain": {
-      "main": [
+        ],
         [
           {
-            "node": "WF-MKT-013 · AI text",
+            "node": "WF-COM-016 · agent.chat",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "WF-MKT-013 · no AI text",
+            "node": "Build Callback",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "WF-MKT-013 · no AI text": {
+    "Run Step": {
       "main": [
         [
           {
-            "node": "WF-MKT-013 · AI text",
+            "node": "Cursor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Build Callback",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "WF-MKT-013 · AI text": {
+    "AI Text": {
       "main": [
         [
+          {
+            "node": "Run Step",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Gateway Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "WF-MKT-007 · classify.intent",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "WF-MKT-009 · lead.qualify",
+            "type": "ai_languageModel",
+            "index": 0
+          },
           {
             "node": "WF-MKT-013 · report.narrative",
+            "type": "ai_languageModel",
+            "index": 0
+          },
+          {
+            "node": "WF-COM-016 · agent.chat",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WF-MKT-007 · classify.intent": {
+      "main": [
+        [
+          {
+            "node": "AI Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Text",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "WF-MKT-009 · lead.qualify": {
+      "main": [
+        [
+          {
+            "node": "AI Text",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "AI Text",
             "type": "main",
             "index": 0
           }
@@ -5731,608 +1108,14 @@
       "main": [
         [
           {
-            "node": "WF-MKT-013 · report.send",
+            "node": "AI Text",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-013 · report.send": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-014 · ads.detect": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-014 · ads.digest",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-014 · ads.digest": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-015 · campaign.notify_end": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-015 · campaign.final_report",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-015 · campaign.final_report": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-016 · experiment.statistics": {
-      "main": [
-        [
-          {
-            "node": "WF-MKT-016 · experiment.summary",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-016 · experiment.summary": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-017 · approval.client_notify": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-MKT-018 · analytics.anomalies": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-001 · crm.normalise": {
-      "main": [
-        [
-          {
-            "node": "WF-COM-001 · crm.segment",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-001 · crm.segment": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-002 · notify.email": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-003 · notify.whatsapp": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-004 · order.check_stock": {
-      "main": [
-        [
-          {
-            "node": "WF-COM-004 · order.invoice",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-004 · order.invoice": {
-      "main": [
-        [
-          {
-            "node": "WF-COM-004 · order.notify",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-004 · order.notify": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-005 · order.notify_expired": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-006 · payment.verify": {
-      "main": [
-        [
-          {
-            "node": "WF-COM-006 · payment.fulfil",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-006 · payment.fulfil": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-007 · shipment.tracking": {
-      "main": [
-        [
-          {
-            "node": "WF-COM-007 · shipment.notify",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-007 · shipment.notify": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-008 · feedback.ask": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-009 · return.eligibility": {
-      "main": [
-        [
-          {
-            "node": "WF-COM-009 · return.route",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-009 · return.route": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-010 · stock.alert": {
-      "main": [
-        [
-          {
-            "node": "WF-COM-010 · stock.requisition",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-010 · stock.requisition": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-011 · inventory.sync": {
-      "main": [
-        [
-          {
-            "node": "WF-COM-011 · inventory.discrepancy",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-011 · inventory.discrepancy": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-012 · risk.task": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-013 · support.alert": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-014 · cart.followup": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-015 · retention.run": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-016 · support.context": {
-      "main": [
-        [
-          {
-            "node": "WF-COM-016 · needs AI?",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
+            "node": "AI Text",
             "type": "main",
             "index": 0
           }
@@ -6343,163 +1126,25 @@
       "ai_tool": [
         [
           {
-            "node": "WF-COM-016 · AI Agent",
+            "node": "WF-COM-016 · agent.chat",
             "type": "ai_tool",
             "index": 0
           }
         ]
       ]
     },
-    "WF-COM-016 · AI Gateway model": {
-      "ai_languageModel": [
-        [
-          {
-            "node": "WF-COM-016 · AI Agent",
-            "type": "ai_languageModel",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-016 · needs AI?": {
+    "WF-COM-016 · agent.chat": {
       "main": [
         [
           {
-            "node": "WF-COM-016 · AI Agent",
+            "node": "AI Text",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "WF-COM-016 · support.answer",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-016 · AI Agent": {
-      "main": [
-        [
-          {
-            "node": "WF-COM-016 · AI text",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "WF-COM-016 · no AI text",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-016 · no AI text": {
-      "main": [
-        [
-          {
-            "node": "WF-COM-016 · AI text",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-016 · AI text": {
-      "main": [
-        [
-          {
-            "node": "WF-COM-016 · support.answer",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-COM-016 · support.answer": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-SYS-001 · webhooks.recover": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "WF-SYS-002 · knowledge.sync": {
-      "main": [
-        [
-          {
-            "node": "Mark Succeeded",
-            "type": "main",
-            "index": 0
-          }
-        ],
-        [
-          {
-            "node": "Describe Failure",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Mark Succeeded": {
-      "main": [
-        [
-          {
-            "node": "Build Callback",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Describe Failure": {
-      "main": [
-        [
-          {
-            "node": "Build Callback",
-            "type": "main",
-            "index": 0
-          }
-        ]
-      ]
-    },
-    "Unknown Workflow": {
-      "main": [
-        [
-          {
-            "node": "Build Callback",
+            "node": "AI Text",
             "type": "main",
             "index": 0
           }
@@ -6532,7 +1177,7 @@
       "main": [
         [
           {
-            "node": "Start 15m workflows",
+            "node": "Start Due Workflows",
             "type": "main",
             "index": 0
           }
@@ -6543,7 +1188,7 @@
       "main": [
         [
           {
-            "node": "Start 1h workflows",
+            "node": "Start Due Workflows",
             "type": "main",
             "index": 0
           }
@@ -6554,7 +1199,7 @@
       "main": [
         [
           {
-            "node": "Start 2h workflows",
+            "node": "Start Due Workflows",
             "type": "main",
             "index": 0
           }
@@ -6565,7 +1210,7 @@
       "main": [
         [
           {
-            "node": "Start 6h workflows",
+            "node": "Start Due Workflows",
             "type": "main",
             "index": 0
           }
@@ -6576,7 +1221,7 @@
       "main": [
         [
           {
-            "node": "Start daily workflows",
+            "node": "Start Due Workflows",
             "type": "main",
             "index": 0
           }

@@ -6,6 +6,7 @@ const express = require("express");
 const crypto = require("crypto");
 const { ProcessedEvent } = require("../models");
 const { LEGAL: L, PUBLIC_BASE_URL } = require("../config");
+const { handle } = require("../lib/errors");
 
 const UPDATED = "11 November 2026";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);

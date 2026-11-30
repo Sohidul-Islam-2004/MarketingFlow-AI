@@ -5,7 +5,7 @@ const queue = require("./platform/queue");
 const { runSystem } = require("./lib/tenant");
 const { tick } = require("./routes/internal");
 const { CADENCES } = require("./data/workflows");
-const { N8N } = require("./config");
+const { ORCHESTRATION_ENGINE } = require("./config");
 
 require("./services/webhookEvents");
 require("./platform/events");
@@ -45,14 +45,16 @@ const TIMERS = {
   "reports": ["reports", 3600e3, () => require("./services/reports").sendDue()],
   "digest": ["notify", 86400e3, () => require("./platform/notifications").digests()],
   "credits": ["commerce", 300e3, () => require("./ai/credits").sweep()],
+  "recover runs": ["automation", 600e3, () => require("./platform/events").recoverRuns()],
   "retention": ["reports", 86400e3, () => require("./services/governance").retention()],
   "ai cost": ["reports", 3600e3, aiCostAlerts],
 };
 
-// When n8n's own timers are not there (n8n stopped, or not set up), ours start the scheduled workflows.
+// Without n8n (ORCHESTRATION_ENGINE=bullmq), or when n8n's timers don't come (stopped, not set up, stuck), ours start the
+// scheduled workflows. What counts is that n8n's timer really came, not that n8n says it is healthy.
 // Both are safe together: a workflow starts once per shop and period.
 async function cadence(name) {
-  if (N8N.HEALTH_URL && (await fetch(N8N.HEALTH_URL, { signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false)) && name !== "daily") return; // n8n does it
+  if (ORCHESTRATION_ENGINE === "n8n" && name !== "daily" && queue.redis && (await queue.redis.exists(`mf2:tick:${name}`))) return; // n8n did it in this period
   await tick(name);
 }
 

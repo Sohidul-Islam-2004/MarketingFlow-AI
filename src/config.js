@@ -54,6 +54,14 @@ module.exports = {
 
   S3: { ENDPOINT: env.S3_ENDPOINT || "", ACCESS_KEY: env.S3_ACCESS_KEY || "", SECRET_KEY: env.S3_SECRET_KEY || "", BUCKET: env.S3_BUCKET || "marketingflow-v2" },
 
+  // Who orders the steps of the workflows (SRS 12): "n8n", or "bullmq" = only this backend and its queue, without n8n
+  // (the documented alternative of WF-LIC-01, docs/N8N_LICENSING_AND_COMPLIANCE.md)
+  ORCHESTRATION_ENGINE: (() => {
+    const e = (env.ORCHESTRATION_ENGINE || "n8n").toLowerCase();
+    if (!["n8n", "bullmq"].includes(e)) throw new Error(`ORCHESTRATION_ENGINE must be "n8n" or "bullmq", not "${e}"`);
+    return e;
+  })(),
+
   N8N: {
     WEBHOOK_URL: env.N8N_WEBHOOK_URL || "",
     HEALTH_URL: env.N8N_HEALTH_URL || "",

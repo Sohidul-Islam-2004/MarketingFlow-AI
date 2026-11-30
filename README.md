@@ -23,27 +23,31 @@ The first start downloads the AI models (about 5 GB, container `mf2-ollama-model
 | mf2-worker | queues and timers | private |
 | mf2-mongo, mf2-redis, mf2-minio | data, queues + cache, files | private |
 | mf2-ollama | self-hosted AI models | private (AI network) |
+| mf2-n8n, mf2-n8n-worker, mf2-n8n-postgres | workflows in queue mode | http://localhost:5679 (this computer only) |
 
 The stack uses its own ports, so the older `marketingflow-ai` stack can run next to it.
 
-### n8n
+### Workflows: n8n or BullMQ
 
-The workflow **MarketingFlow AI V2** runs in the n8n at http://localhost:5678.
+The backend decides the steps; n8n only loops over them. `docker compose up` starts n8n in **queue mode** (editor http://localhost:5679, only this computer; make the owner account at the first visit). `n8n-init` installs the credentials from `.env` and the workflow **MarketingFlow AI V2**, and publishes it. No key has to be typed in n8n.
 
 ```bash
-npm run n8n:build      # n8n/MarketingFlow-AI-V2.json from src/data/workflows.js (no secrets inside)
-node scripts/build-n8n.js --credentials | docker exec -i marketingflow-n8n sh -c 'umask 077; cat > /tmp/c.json; n8n import:credentials --input=/tmp/c.json --projectId=<project>; : > /tmp/c.json'
-docker exec -i marketingflow-n8n sh -c 'cat > /tmp/w.json; n8n import:workflow --input=/tmp/w.json --projectId=<project>; n8n publish:workflow --id=MfAiV2Workflow01' < n8n/MarketingFlow-AI-V2.json
+npm run n8n:build                                          # n8n/MarketingFlow-AI-V2.json (27 nodes + notes, no secrets inside)
+docker compose -p marketingflow-ai-v2 up n8n-init          # install it again after a change
+# without any n8n: the same 36 workflows as BullMQ jobs
+docker compose -p marketingflow-ai-v2 -f docker-compose.yml -f docker-compose.bullmq.yml up -d
+docker rm -f mf2-n8n mf2-n8n-worker mf2-n8n-init mf2-n8n-postgres
 ```
 
-No key has to be typed in n8n: its four credentials are made from `.env`. A dedicated n8n in queue mode: `--profile n8n` (port 5679).
+Licence of n8n, evidence and the letter to n8n: [docs/N8N_LICENSING_AND_COMPLIANCE.md](docs/N8N_LICENSING_AND_COMPLIANCE.md).
 
 ## Tests
 
 ```bash
 npm test              # lint, paid-AI guard, unit tests
 npm run test:e2e      # live: 28 flows, tenant isolation over every read address (needs SANDBOX_MODE=on, ALLOW_SIGNUP=on)
-npm run test:n8n      # live: HMAC, all 36 workflows, AI lanes
+npm run test:n8n      # live: queue mode, HMAC, all 36 workflows, AI lanes
+npm run test:bullmq   # live, started with docker-compose.bullmq.yml: all 36 workflows without n8n, killed worker
 npm run test:resilience   # live: stops the AI server for a moment; cache isolation, model switching, no credits for failures
 ```
 
@@ -63,7 +67,7 @@ public/js/kit.js          lists, forms, tabs for the pages in public/js/pages/
 ```
 
 **A new API path** must be in `POLICY` (`src/platform/permissions.js`), otherwise only the owner may use it.
-**A new workflow**: add it to `src/data/workflows.js`, its steps to `src/services/workflowSteps.js`, then `npm run n8n:build`.
+**A new workflow**: add it to `src/data/workflows.js`, its steps to `src/services/workflowSteps.js`. n8n needs no change: its one loop asks the backend what comes next (`/internal/n8n/plan`, `next` in every `/internal/n8n/step` answer). Only a new AI task (`ai:`) adds a lane: then `npm run n8n:build` and import.
 
 ## Main rules in the code
 

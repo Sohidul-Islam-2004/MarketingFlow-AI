@@ -1,5 +1,6 @@
 // Redis + BullMQ: queues for everything slow or bursty (SRS NFR-SCALE-02), per-tenant fairness (NFR-SCALE-03),
 // locks and rate limits. Without REDIS_URL (a small development run) jobs run in this process instead.
+const crypto = require("crypto");
 const { REDIS_URL } = require("../config");
 const { runTenant, runSystem } = require("../lib/tenant");
 
@@ -47,14 +48,17 @@ async function deadLetter(queueName, name, data, error) {
   await runSystem(() => DeadLetter.create({ organizationId: org, source: `${queueName}:${name}`, refId: String(data?.id || ""), payload: data, error: error.message, attempts: 4 })).catch(() => {});
 }
 
-// Fair use: at most `limit` jobs of one shop at the same time in a queue; the rest wait their turn
+// Fair use: at most `limit` jobs of one shop at the same time in a queue; the rest wait their turn. Every job holds a lease
+// it renews while it runs, so the place of a worker that died is free again after a minute.
+const LEASE = 60e3;
+const TAKE = "redis.call('zremrangebyscore',KEYS[1],'-inf',ARGV[1]) if redis.call('zcard',KEYS[1])>=tonumber(ARGV[3]) then return 0 end redis.call('zadd',KEYS[1],ARGV[2],ARGV[4]) redis.call('pexpire',KEYS[1],600000) return 1";
 async function slot(org, queueName, limit) {
   if (!redis || !org) return () => {};
-  const key = `mf2:slot:${queueName}:${org}`;
-  const n = await redis.incr(key);
-  await redis.expire(key, 900);
-  if (n > limit) { await redis.decr(key); return null; }
-  return () => redis.decr(key).catch(() => {});
+  const key = `mf2:lease:${queueName}:${org}`, token = crypto.randomUUID();
+  if (!(await redis.eval(TAKE, 1, key, Date.now(), Date.now() + LEASE, limit, token))) return null;
+  const beat = setInterval(() => redis.zadd(key, "XX", Date.now() + LEASE, token).catch(() => {}), LEASE / 3);
+  beat.unref?.();
+  return () => { clearInterval(beat); return redis.zrem(key, token).catch(() => {}); };
 }
 
 const workers = [];
@@ -102,14 +106,16 @@ function memoryLimit(key, limit, seconds) {
   return { ok: n <= limit, left: Math.max(0, limit - n) };
 }
 
-// Only one process runs fn for this key at a time. Returns null when another one is busy with it.
+// Only one process runs fn for this key at a time. Returns null when another one is busy with it. The lock is renewed while
+// fn runs, so ms only says how long it stays after its process died.
 async function withLock(key, ms, fn) {
   if (!redis) return fn();
-  const token = `${process.pid}:${Math.random()}`;
-  if ((await redis.set(`mf2:lock:${key}`, token, "PX", ms, "NX")) !== "OK") return null;
-  try { return await fn(); } finally {
-    await redis.eval('if redis.call("get",KEYS[1])==ARGV[1] then return redis.call("del",KEYS[1]) end', 1, `mf2:lock:${key}`, token).catch(() => {});
-  }
+  const token = crypto.randomUUID(), k = `mf2:lock:${key}`;
+  if ((await redis.set(k, token, "PX", ms, "NX")) !== "OK") return null;
+  const mine = (command, ...args) => redis.eval(`if redis.call("get",KEYS[1])==ARGV[1] then return redis.call(${command}) end`, 1, k, token, ...args).catch(() => {});
+  const beat = setInterval(() => mine('"pexpire",KEYS[1],ARGV[2]', ms), Math.max(1000, ms / 3));
+  beat.unref?.();
+  try { return await fn(); } finally { clearInterval(beat); await mine('"del",KEYS[1]'); }
 }
 
 async function health() {

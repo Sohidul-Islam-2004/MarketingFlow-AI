@@ -158,7 +158,7 @@ const STEPS = {
     const k = await S("knowledge").search(org, last?.text || "");
     const agent = S("agent");
     const facts = await agent.liveFacts(org, last?.text || "");
-    return { question: last?.text || "", facts: k.facts.map((f) => f.text), aiUser: `SHOP FACTS (approved):\n${k.facts.map((f) => `- ${f.text}`).join("\n") || "(none)"}\n\nLIVE PRICES AND STOCK:\n${facts.text || "(none)"}\n\nCHAT:\n${conv.messages.filter((m) => m.from !== "system").slice(-8).map((m) => `${m.from === "customer" ? "CUSTOMER" : "YOU"}: ${m.text}`).join("\n")}\n\n${V.untrusted(last?.text || "", "customer message")}` };
+    return { question: last?.text || "", facts: k.facts.map((f) => f.text), aiUser: `SHOP FACTS (approved):\n${k.facts.map((f) => `- ${f.text}`).join("\n") || "(none)"}\n\nLIVE PRICES AND STOCK:\n${facts.text || "(none)"}\n\nCHAT:\n${conv.messages.filter((m) => m.from !== "system" && !(m.from === "ai" && /AI সহকারী/.test(m.text || ""))).slice(-8).map((m) => `${m.from === "customer" ? "CUSTOMER" : "YOU"}: ${m.text}`).join("\n")}\n\n${V.untrusted(last?.text || "", "customer message")}` };
   },
   "support.answer": async (org, s) => {
     const conv = await Conversation.findOne({ _id: s.conversationId, organizationId: org });

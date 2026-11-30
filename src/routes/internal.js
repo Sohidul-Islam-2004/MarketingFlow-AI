@@ -1,7 +1,8 @@
 // What n8n may call (SRS 12): steps of a workflow run, timers, the result callback, and our AI Gateway in the format
 // n8n's AI nodes understand. Every request is tied to one run (executionId), and the run decides the shop: n8n never
 // names a shop by itself, and never sees a token.
-//   /internal/n8n/step      key  { executionId, step, input }
+//   /internal/n8n/plan      key  { executionId, workflow }       -> { next }  the first thing to do
+//   /internal/n8n/step      key  { executionId, step, input }    -> { next }  runs a step, says what comes after it
 //   /internal/n8n/tick      key  { cadence }
 //   /internal/n8n/callback  HMAC { executionId, status, output, error }
 //   /internal/ai/v1/…       key  model = "<task>@<executionId>"
@@ -11,11 +12,12 @@ const { WorkflowRun, WorkflowDefinition, Organization, DeadLetter } = require(".
 const { handle, fail } = require("../lib/errors");
 const { runSystem, runTenant } = require("../lib/tenant");
 const events = require("../platform/events");
-const { withLock } = require("../platform/queue");
+const { withLock, redis } = require("../platform/queue");
 const { WORKFLOWS, CADENCES } = require("../data/workflows");
 const { N8N } = require("../config");
 const gateway = require("../ai/gateway");
 const { TASKS } = require("../ai/tasks");
+const V = require("../ai/validate");
 const knowledge = require("../services/knowledge");
 
 const same = (a, b) => { const x = Buffer.from(String(a || "")), y = Buffer.from(String(b || "")); return x.length > 0 && x.length === y.length && crypto.timingSafeEqual(x, y); };
@@ -30,13 +32,21 @@ const need = (key) => (req, res, next) => {
 const runOf = async (id) => { const r = await runSystem(() => WorkflowRun.findById(String(id || "")).lean()); if (!r) throw fail(404, "Unknown execution"); return r; };
 const open = (r) => { if (["succeeded", "failed"].includes(r.status)) throw fail(409, "This run is finished"); if (Date.now() - r.createdAt > 24 * 3600e3) throw fail(409, "This run is too old"); };
 
+router.post("/n8n/plan", need(stepKey), handle(async (req, res) => {
+  const run = await runOf(req.body.executionId);
+  open(run);
+  res.json({ ok: true, next: await runTenant(run.organizationId, () => events.nextStep(run.organizationId, run._id, String(req.body.workflow || ""))) });
+}));
+
 router.post("/n8n/step", need(stepKey), handle(async (req, res) => {
   const { executionId, step, input = {} } = req.body;
   const run = await runOf(executionId);
   open(run);
   const allowed = { aiText: typeof input.aiText === "string" ? input.aiText.slice(0, 8000) : undefined };
-  const output = await runTenant(run.organizationId, () => events.runStep(run.organizationId, run._id, String(step), allowed));
-  res.json({ ok: true, step, stop: !!output.stop, ...output });
+  res.json(await runTenant(run.organizationId, async () => {
+    const output = await events.stepOnce(run.organizationId, run._id, String(step), allowed);
+    return { ok: true, ...output, step, stop: !!output.stop, next: await events.nextStep(run.organizationId, run._id) };
+  }));
 }));
 
 router.post("/n8n/callback", handle(async (req, res) => {
@@ -52,6 +62,7 @@ router.post("/n8n/callback", handle(async (req, res) => {
 router.post("/n8n/tick", need(stepKey), handle(async (req, res) => {
   const cadence = String(req.body.cadence || "");
   if (!CADENCES[cadence]) throw fail(400, "Unknown cadence");
+  if (redis) await redis.set(`mf2:tick:${cadence}`, Date.now(), "PX", Math.round(CADENCES[cadence] * 1.1) + 60e3); // "n8n's timer works"
   res.json(await tick(cadence, "n8n"));
 }));
 async function tick(cadence) {
@@ -93,7 +104,7 @@ router.post("/ai/v1/chat/completions", need(aiKey), async (req, res) => {
     const all = (req.body.messages || []).map((m) => ({ role: m.role, content: text(m.content), ...(m.tool_calls ? { tool_calls: m.tool_calls } : {}), ...(m.tool_call_id ? { tool_call_id: m.tool_call_id } : {}) }));
     const system = all.filter((m) => ["system", "developer"].includes(m.role)).map((m) => m.content).join("\n");
     const schema = TASKS[task].schema;
-    const r = await runTenant(run.organizationId, () => gateway.run({ org: run.organizationId, task, ...(TASKS[task].system ? { systemExtra: "" } : { system: system || "You are a helpful shop assistant." }), messages: all.filter((m) => !["system", "developer"].includes(m.role)), tools: req.body.tools, schema: schema || null, json: !schema && !req.body.tools?.length && /JSON only/i.test(system), refId: run._id }));
+    const r = TASKS[task].agentSchema ? await agentTurn(run, task, system, all, req.body.tools) : await runTenant(run.organizationId, () => gateway.run({ org: run.organizationId, task, ...(TASKS[task].system ? { systemExtra: "" } : { system: system || "You are a helpful shop assistant." }), messages: all.filter((m) => !["system", "developer"].includes(m.role)), tools: req.body.tools, schema: schema || null, json: !schema && !req.body.tools?.length && /JSON only/i.test(system), refId: run._id }));
     const message = { role: "assistant", content: r.toolCalls?.length ? null : r.text, ...(r.toolCalls?.length ? { tool_calls: r.toolCalls } : {}) };
     const usage = { prompt_tokens: r.usage?.inputTokens || 0, completion_tokens: r.usage?.outputTokens || 0, total_tokens: (r.usage?.inputTokens || 0) + (r.usage?.outputTokens || 0) };
     const base = { id: `chatcmpl-${crypto.randomUUID()}`, created: Math.floor(Date.now() / 1000), model: req.body.model };
@@ -108,6 +119,25 @@ router.post("/ai/v1/chat/completions", need(aiKey), async (req, res) => {
     res.json({ ...base, object: "chat.completion", choices: [{ index: 0, message, finish_reason: finish }], usage });
   } catch (e) { res.status(e.status || 500).json({ error: { message: e.message, type: e.code || "gateway_error" } }); }
 });
+
+// One turn of an AI Agent node. The model answers in our JSON (schema-bound); "lookup" becomes the tool call the node
+// expects, once. So tools work with every model, and only checked JSON ever leaves the gateway.
+async function agentTurn(run, task, system, all, tools) {
+  const tool = tools?.[0]?.function;
+  const asked = all.filter((m) => m.role === "tool").length;
+  const mayAsk = !!tool && asked < 1;
+  const messages = all.filter((m) => !["system", "developer"].includes(m.role) && !m.tool_calls).map((m) => (m.role === "tool" ? { role: "user", content: `RESULT OF YOUR LOOKUP (approved facts):\n${m.content.slice(0, 3000)}\nNow answer the customer.` } : { role: m.role, content: m.content }));
+  const r = await runTenant(run.organizationId, () => gateway.run({ org: run.organizationId, task, system, systemExtra: `Answer with JSON only: {"lookup":"","reply":"","needsHuman":false}. ${mayAsk ? "Are the facts above not enough to answer? Then write in lookup what to search in the approved facts (a few words) and leave reply empty; you get the result before you answer. Enough, or only a greeting, a complaint or a wish for a person? Then lookup is \"\"." : "lookup must be \"\". Nothing found? Then needsHuman is true."} reply: only what the customer reads, never your reasoning.`, messages, schema: TASKS[task].agentSchema, refId: run._id, validate: (d) => {
+    if (d.needsHuman || (mayAsk && d.lookup.trim())) return [];
+    if (!d.reply.trim()) return ["reply is empty"];
+    return V.parrots(d.reply, messages.map((m) => m.content).join("\n")) ? ["don't repeat the customer's words or an earlier message: answer the question, or set needsHuman"] : [];
+  } }));
+  const d = r.data, ask = mayAsk && !!d.lookup.trim();
+  const arg = Object.keys(tool?.parameters?.properties || { query: 1 })[0] || "query";
+  return ask
+    ? { usage: r.usage, toolCalls: [{ id: `call_${crypto.randomUUID()}`, type: "function", function: { name: tool.name, arguments: JSON.stringify({ [arg]: V.maskPII(d.lookup).slice(0, 300) }) } }] }
+    : { usage: r.usage, text: JSON.stringify({ reply: d.reply.trim(), needsHuman: d.needsHuman }) };
+}
 
 module.exports = router;
 module.exports.stepKey = stepKey;
