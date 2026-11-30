@@ -48,6 +48,7 @@ async function generateConfiguration(org, { categoryKey, subcategoryKey, busines
   if (!category) throw fail(400, "Choose a main category");
   if (!sub || !sub.categoryKeys.includes(categoryKey)) throw fail(400, "Choose a subcategory of this category");
   if (String(businessName || "").trim().length < 2) throw fail(400, "Write the business name");
+  if (String(businessName).trim().length > 100) throw fail(400, "The business name is too long (max 100 letters)");
   const models = [].concat(businessModels || []).filter((m) => MODELS.includes(m));
   if (!models.length) throw fail(400, "Choose at least one business model");
 

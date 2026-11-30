@@ -5,7 +5,7 @@ const { pick } = require("../lib/utils");
 const { crud } = require("../lib/crud");
 const M = require("../models");
 const { runSystem, runTenant } = require("../lib/tenant");
-const { PERMISSIONS, MODULES, ROLES, need, can } = require("../platform/permissions");
+const { PERMISSIONS, MODULES, ROLES, expand, need, can } = require("../platform/permissions");
 const { requireFreshMfa, forgetSessions, accessIn } = require("../middleware/auth");
 const { passwordLink } = require("../services/account");
 const { audit } = require("../platform/audit");
@@ -80,7 +80,7 @@ async function checkRole(req, m) {
   const custom = m.customRoleId ? await M.Role.findOne({ _id: m.customRoleId, organizationId: req.org }).lean() : null;
   if (m.customRoleId && !custom) throw fail(400, "Unknown role");
   const perms = custom ? custom.permissions : ROLES[m.role]?.permissions || [];
-  if (!can(req, "*") && perms.some((p) => !can(req, p.replace(".*", ".view")))) throw fail(403, "You can't give rights you don't have");
+  if (!can(req, "*") && expand(perms).some((p) => !can(req, p))) throw fail(403, "You can't give rights you don't have");
 }
 team.post("/invite", handle(async (req, res) => {
   const email = String(req.body.email || "").trim().toLowerCase(), name = String(req.body.name || "").trim();
@@ -93,7 +93,8 @@ team.post("/invite", handle(async (req, res) => {
   if (user?.organizationId === req.org) throw fail(409, "This person is already in your team");
   const isNew = !user;
   if (!user) user = (await M.User.create({ organizationId: req.org, name, email })).toObject();
-  await M.Membership.findOneAndUpdate({ organizationId: req.org, userId: user._id }, { ...m, status: "active" }, { upsert: true });
+  // a user of this shop without a membership row is its owner: never leave a half-made invitation behind
+  try { await M.Membership.findOneAndUpdate({ organizationId: req.org, userId: user._id }, { ...m, status: "active" }, { upsert: true, new: true }); } catch (e) { if (isNew) await M.User.deleteOne({ _id: user._id, organizationId: req.org }); throw e; }
   res.json({ ok: true, ...(isNew ? await passwordLink(user._id, req) : { note: "This person already has an account and sees your workspace now" }) });
 }));
 team.put("/:userId", handle(async (req, res) => {
@@ -164,13 +165,13 @@ agency.post("/clients/:id/members", handle(async (req, res) => {
     const email = String(req.body.email || "").trim().toLowerCase();
     if (!validEmail(email)) throw fail(400, "Write a valid email");
     let u = await runSystem(() => M.User.findOne({ email }).lean());
-    if (!u) { u = (await runTenant(c.clientOrgId, () => M.User.create({ organizationId: c.clientOrgId, name: req.body.name || email, email }))).toObject(); link = await passwordLink(u._id, req); }
+    if (!u) { u = (await runTenant(c.clientOrgId, () => M.User.create({ organizationId: c.clientOrgId, name: String(req.body.name || email), email }))).toObject(); link = true; }
     userId = u._id;
   }
   await runTenant(c.clientOrgId, () => M.Membership.findOneAndUpdate({ organizationId: c.clientOrgId, userId }, { role: kind === "reviewers" ? "client_reviewer" : "agency_manager", status: "active" }, { upsert: true }));
   await M.ClientWorkspace.updateOne({ _id: c._id, organizationId: req.org }, { $addToSet: { [kind]: userId } });
   forgetSessions();
-  res.json({ ok: true, ...(link || {}) });
+  res.json({ ok: true, ...(link ? await passwordLink(userId, req) : {}) });
 }));
 agency.put("/clients/:id", handle(async (req, res) => {
   const c = await ownClient(req, req.params.id);
@@ -199,7 +200,7 @@ agency.post("/clients/:id/offboard", handle(async (req, res) => {
     // ownership goes to the first client reviewer, if there is one
     const heir = c.reviewers[0];
     await M.Membership.updateMany({ organizationId: c.clientOrgId, userId: { $in: c.managers } }, { status: "removed" });
-    if (heir) await M.Membership.deleteOne({ organizationId: c.clientOrgId, userId: heir });
+    if (heir) await M.Membership.updateOne({ organizationId: c.clientOrgId, userId: heir }, { role: "owner", customRoleId: null, status: "active" });
   });
   await M.Organization.updateOne({ _id: c.clientOrgId }, { agencyOrgId: null });
   await M.ClientWorkspace.updateOne({ _id: c._id, organizationId: req.org }, { status: "offboarded", offboardedAt: new Date() });

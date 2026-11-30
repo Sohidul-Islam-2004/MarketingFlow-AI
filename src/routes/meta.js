@@ -164,6 +164,7 @@ router.get("/", handle(async (req, res) => {
 // Asks Facebook if the Page token still works and switches webhooks on again. Saves the result.
 // Also used by the Super Admin "Check all Pages" button and the 6-hourly job.
 async function checkPage(a) {
+  if (a.health === "Disconnected") return;
   try {
     const token = decrypt(a.accessToken);
     await graph(`/${a.accountId}`, { token, params: { fields: "id" } });
@@ -175,7 +176,7 @@ async function checkPage(a) {
     a.status = "needs_reconnect";
     a.statusNote = e.message;
   }
-  await a.save();
+  await a.save().catch((e) => console.warn("check page:", e.message)); // e.g. disconnected meanwhile: the others still get checked
 }
 
 // Checks every connected Page and Instagram account of every shop, 5 at a time. Returns { checked, broken }.
@@ -199,7 +200,8 @@ router.post("/check", handle(async (req, res) => {
 // Instagram account: just forget it (the Page stays connected).
 async function disconnectPage(account) {
   if (account.platform === "Facebook") {
-    await graph(`/${account.accountId}/subscribed_apps`, { token: decrypt(account.accessToken), method: "DELETE" }).catch(() => {});
+    // also when the saved token can't be read any more: disconnecting must always work
+    try { await graph(`/${account.accountId}/subscribed_apps`, { token: decrypt(account.accessToken), method: "DELETE" }); } catch (e) { console.warn("unsubscribe:", e.message); }
     await SocialAccount.deleteMany({ organizationId: account.organizationId, platform: "Instagram", pageId: account.accountId });
   }
   await SocialAccount.deleteOne({ _id: account._id, organizationId: account.organizationId });

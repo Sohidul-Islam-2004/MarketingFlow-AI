@@ -5,6 +5,8 @@
 | Check | Where |
 |---|---|
 | `SANDBOX_MODE=off`, `AI_BENCHMARK_GATE=on`, `ALLOW_SIGNUP` as wanted | `.env` |
+| The demo shop (`npm run seed:demo`) is deleted | Super Admin → Customers |
+| `TRUST_PROXY` names the proxy when it has a public address | `.env` |
 | `PUBLIC_BASE_URL` (https) and a reverse proxy / tunnel in front of `mf2-web` | `.env` |
 | Super Admin has two-step login; `SEED_ADMIN_PASSWORD` changed in the app and emptied in `.env` | Workspace → Security |
 | `ORCHESTRATION_ENGINE=bullmq` (default, no n8n), or `n8n` with a written licence confirmation (SRS 12.4) | N8N_LICENSING_AND_COMPLIANCE.md |

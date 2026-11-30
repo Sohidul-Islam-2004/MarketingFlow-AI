@@ -42,6 +42,14 @@ npm run n8n:build                                                   # n8n/Market
 
 Licence of n8n, evidence and the letter to n8n: [docs/N8N_LICENSING_AND_COMPLIANCE.md](docs/N8N_LICENSING_AND_COMPLIANCE.md).
 
+### Demo shop
+
+```bash
+npm run seed:demo      # "Rongdhonu Fashion": catalogue, orders, chats, leads, ads, experiments. Safe to run again; prints the logins
+```
+
+Only with `SANDBOX_MODE=on`, because its logins have a known password (`DEMO_PASSWORD` changes it). Delete the shop before going live (Super Admin → Customers).
+
 ## Tests
 
 ```bash
@@ -50,6 +58,7 @@ npm run test:e2e      # live: 28 flows, tenant isolation over every read address
 npm run test:n8n      # live, ORCHESTRATION_ENGINE=n8n: queue mode, HMAC, all 36 workflows, AI lanes
 npm run test:bullmq   # live, ORCHESTRATION_ENGINE=bullmq: all 36 workflows without n8n, killed worker
 npm run test:resilience   # live: stops the AI server for a moment; cache isolation, model switching, no credits for failures
+npm run test:regression   # live: bugs that were found and fixed
 ```
 
 ## Where things are

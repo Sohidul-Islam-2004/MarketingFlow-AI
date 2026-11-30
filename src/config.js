@@ -27,6 +27,9 @@ module.exports = {
   // The first account that signs up takes over this workspace (keeps your old data)
   DEFAULT_TENANT: env.DEFAULT_TENANT || "org_123",
 
+  // Which addresses in front of us may say who the visitor is (Express "trust proxy")
+  TRUST_PROXY: env.TRUST_PROXY || "loopback, linklocal, uniquelocal",
+
   // Public https address of this server (Cloudflare tunnel / your domain). Needed for webhooks and photo/video posts.
   PUBLIC_BASE_URL: (env.PUBLIC_BASE_URL || "").replace(/\/$/, ""),
 

@@ -4,6 +4,7 @@ const router = require("express").Router();
 const M = require("../models");
 const { handle, fail } = require("../lib/errors");
 const { pick } = require("../lib/utils");
+const { tx } = require("../lib/tx");
 const { requireFreshMfa } = require("../middleware/auth");
 const { audit } = require("../platform/audit");
 const taxonomy = require("../services/taxonomy");
@@ -45,8 +46,10 @@ router.put("/taxonomy/types/:key/fields", handle(async (req, res) => {
     fields.push({ ...pick(f, ["type", "required", "multiple", "validation", "defaultValue", "options", "variantAxis", "aiUsage", "filterable", "searchable", "orderBlocking"]), name, key: f.key || slug(name), order, businessTypeKey: req.params.key, active: f.active !== false, ...(f.variantAxis ? { multiple: true } : {}) });
   }
   if (new Set(fields.map((f) => f.key)).size !== fields.length) throw fail(400, "Two fields have the same name");
-  await M.ProductFieldTemplate.deleteMany({ businessTypeKey: req.params.key });
-  await M.ProductFieldTemplate.insertMany(fields);
+  await tx(async (session) => { // both or nothing: the fields are never lost
+    await M.ProductFieldTemplate.deleteMany({ businessTypeKey: req.params.key }, { session });
+    await M.ProductFieldTemplate.insertMany(fields, { session });
+  });
   await log(req, "taxonomy.fields", { summary: `${req.params.key}: ${fields.length} fields` });
   res.json(await M.ProductFieldTemplate.find({ businessTypeKey: req.params.key }).sort({ order: 1 }).lean());
 }));

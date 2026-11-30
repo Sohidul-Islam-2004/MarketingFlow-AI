@@ -46,6 +46,7 @@ const TIMERS = {
   "digest": ["notify", 86400e3, () => require("./platform/notifications").digests()],
   "credits": ["commerce", 300e3, () => require("./ai/credits").sweep()],
   "recover runs": ["automation", 600e3, () => require("./platform/events").recoverRuns()],
+  "subscriptions": ["commerce", 3600e3, () => require("./ai/credits").renewDue()],
   "retention": ["reports", 86400e3, () => require("./services/governance").retention()],
   "ai cost": ["reports", 3600e3, aiCostAlerts],
 };

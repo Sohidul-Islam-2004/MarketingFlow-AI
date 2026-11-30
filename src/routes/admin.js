@@ -21,6 +21,7 @@ const { blockedReason, passwordLink } = require("../services/account");
 const { setShopAI } = require("../services/aiSwitch");
 const { forgetSessions } = require("../middleware/auth");
 const { checkAllPages, disconnectPage } = require("./meta");
+const storage = require("../platform/storage");
 
 const PLANS = ["trial", "basic", "pro", "agency"];
 const validEmail = (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
@@ -102,7 +103,9 @@ router.put("/customers/:org", handle(async (req, res) => {
 }));
 
 router.post("/customers/:org/link", handle(async (req, res) => {
-  const owner = await User.findOne({ organizationId: req.params.org });
+  // the owner is the user without a team role (or the one whose role is "owner"), never just any team member
+  const team = await models.Membership.find({ organizationId: req.params.org, role: { $ne: "owner" } }).select("userId").lean();
+  const owner = await User.findOne({ organizationId: req.params.org, _id: { $nin: team.map((m) => m.userId) } }).sort({ createdAt: 1 });
   if (!owner) throw fail(404, "This shop has no owner account");
   res.json({ ok: true, email: owner.email, ...(await passwordLink(owner._id, req)) });
 }));
@@ -121,7 +124,12 @@ router.delete("/customers/:org", handle(async (req, res) => {
   for (const m of await MediaAsset.find({ organizationId: org._id }).select("file").lean()) if (m.file) fs.promises.unlink(path.join(uploads, m.file)).catch(() => {});
   // every collection that has organizationId (products, orders, chats, comments, posts, media, users...)
   for (const model of Object.values(models)) if (model.schema?.path("organizationId")) await model.deleteMany({ organizationId: org._id });
-  await Counter.deleteMany({ _id: `order:${org._id}` });
+  await models.MfaFactor.deleteMany({ userId: { $in: users.map((u) => u._id) } });
+  await models.Membership.deleteMany({ userId: { $in: users.map((u) => u._id) } });
+  await models.ClientWorkspace.deleteMany({ clientOrgId: org._id });
+  await Session.deleteMany({ organizationId: org._id });
+  await Counter.deleteMany({ _id: { $regex: `:${org._id.replace(/[^\w-]/g, "")}$` } });
+  await storage.removeAll(org._id).catch((e) => console.warn("files:", e.message));
   await models.ShopScan.deleteOne({ _id: org._id });
   await Organization.deleteOne({ _id: org._id });
   forgetSessions();

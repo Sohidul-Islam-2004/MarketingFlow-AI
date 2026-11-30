@@ -227,3 +227,42 @@ test("AI validation: an answer that only repeats is refused", () => {
   assert.ok(!V.parrots("Delivery outside Dhaka takes 3 to 5 days.", given), "a fact may be quoted");
   assert.ok(!V.parrots("হ্যাঁ, পাঠানো যাবে 😊", given));
 });
+
+/* ---------- found by the audit of 2026-11-30 ---------- */
+test("permissions: upper case in the address changes nothing, wildcards are expanded", () => {
+  assert.equal(P.permissionFor("POST", "/payments/refunds/abc/APPROVE"), "payments.refund");
+  assert.equal(P.permissionFor("POST", "/Inbox/abc/Assign"), "inbox.assign");
+  assert.deepEqual(P.expand(["orders.*"]), ["orders.view", "orders.edit", "orders.approve"]);
+  assert.equal(P.expand(["*"]).length, P.PERMISSIONS.length);
+});
+
+test("websites of shops: our own network is never read, in any spelling", () => {
+  const { isPrivate } = require("../src/lib/web");
+  for (const ip of ["127.0.0.1", "::1", "::ffff:7f00:1", "::ffff:10.0.0.1", "10.1.2.3", "172.22.0.3", "192.168.1.1", "169.254.169.254", "fd00::1", "fe80::1", "100.64.0.1", "not an ip"]) assert.ok(isPrivate(ip), ip);
+  for (const ip of ["8.8.8.8", "1.1.1.1", "2606:4700::1111"]) assert.ok(!isPrivate(ip), ip);
+});
+
+test("S3 signature: the example of the AWS documentation", () => {
+  const { sign } = require("../src/lib/s3");
+  const h = sign({ method: "GET", url: "https://examplebucket.s3.amazonaws.com/test.txt", headers: { Range: "bytes=0-9" }, bodyHash: "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", now: new Date("2013-05-24T00:00:00Z"), region: "us-east-1", accessKey: "AKIAIOSFODNN7EXAMPLE", secretKey: "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY" });
+  assert.ok(h.Authorization.endsWith("f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"), h.Authorization);
+});
+
+test("Pathao: only a delivered parcel is delivered", async () => {
+  const { ADAPTERS } = require("../src/services/couriers");
+  const { encrypt } = require("../src/lib/crypto");
+  const real = global.fetch;
+  const c = { credentials: encrypt(JSON.stringify({ client_id: "x" })) };
+  try {
+    for (const [said, state] of [["Assigned for Delivery", "out_for_delivery"], ["Delivered", "delivered"], ["Partial Delivery", "partial"], ["Delivery Failed", "failed"], ["Pickup Failed", "failed"], ["Paid Return", "returning"], ["On Hold", "failed"], ["Picked", "picked"]]) {
+      global.fetch = async () => ({ ok: true, json: async () => ({ access_token: "t", data: { order_status: said } }) });
+      assert.equal((await ADAPTERS.pathao.track(c, { providerId: "1" }))?.status, state, said);
+    }
+  } finally { global.fetch = real; }
+});
+
+test("cut-off files don't stop an upload", () => {
+  const storage = require("../src/platform/storage");
+  assert.deepEqual(storage.imageSize(Buffer.from("RIFF0000WEBPVP8X", "ascii")), { width: 0, height: 0 });
+  assert.deepEqual(storage.videoInfo(Buffer.from("0000ftypmvhd", "ascii")), { durationSec: null });
+});

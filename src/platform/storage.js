@@ -8,18 +8,13 @@ const { fail } = require("../lib/errors");
 const { currentOrg } = require("../lib/tenant");
 
 const LOCAL = path.join(__dirname, "..", "..", "uploads");
-let client = null;
-if (S3.ENDPOINT) {
-  const Minio = require("minio");
-  const u = new URL(S3.ENDPOINT);
-  client = new Minio.Client({ endPoint: u.hostname, port: Number(u.port) || (u.protocol === "https:" ? 443 : 80), useSSL: u.protocol === "https:", accessKey: S3.ACCESS_KEY, secretKey: S3.SECRET_KEY });
-}
+const client = S3.ENDPOINT ? require("../lib/s3") : null;
 
 const MIME_EXT = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/svg+xml": "svg", "video/mp4": "mp4", "application/pdf": "pdf", "text/csv": "csv", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx", "application/json": "json" };
 
 async function put(org, kind, buffer, mimeType) {
   const key = `tenants/${org}/${kind}/${crypto.randomUUID()}.${MIME_EXT[mimeType] || "bin"}`;
-  if (client) await client.putObject(S3.BUCKET, key, buffer, buffer.length, { "Content-Type": mimeType });
+  if (client) await client.put(key, buffer, mimeType);
   else {
     const file = path.join(LOCAL, key);
     await fs.promises.mkdir(path.dirname(file), { recursive: true });
@@ -39,25 +34,30 @@ function checkKey(key, org = currentOrg()) {
 async function get(key, org) {
   const k = checkKey(key, org);
   if (!client) return fs.promises.readFile(path.join(LOCAL, k)).catch(() => { throw fail(404, "File not found"); });
-  const stream = await client.getObject(S3.BUCKET, k).catch(() => { throw fail(404, "File not found"); });
-  const chunks = [];
-  for await (const c of stream) chunks.push(c);
-  return Buffer.concat(chunks);
+  return client.get(k);
 }
 
 async function remove(key, org) {
   const k = checkKey(key, org);
-  if (client) await client.removeObject(S3.BUCKET, k).catch(() => {});
+  if (client) await client.remove(k).catch(() => {});
   else await fs.promises.unlink(path.join(LOCAL, k)).catch(() => {});
+}
+
+// Every file of a deleted shop
+async function removeAll(org) {
+  if (!/^[\w-]+$/.test(String(org))) throw fail(400, "Bad workspace");
+  if (!client) return fs.promises.rm(path.join(LOCAL, "tenants", org), { recursive: true, force: true });
+  for (const key of await client.list(`tenants/${org}/`)) await client.remove(key);
 }
 
 async function health() {
   if (!client) return { ok: true, driver: "local" };
-  return { ok: await client.bucketExists(S3.BUCKET).catch(() => false), driver: "s3" };
+  return { ok: await client.exists().catch(() => false), driver: "s3" };
 }
 
 // Width and height of a PNG / JPEG / WebP / GIF, read from its header (no image library needed)
-function imageSize(b) {
+function imageSize(b) { try { return readSize(b); } catch { return { width: 0, height: 0 }; } } // a cut-off file has no size
+function readSize(b) {
   if (b.length > 24 && b.readUInt32BE(0) === 0x89504e47) return { width: b.readUInt32BE(16), height: b.readUInt32BE(20) };
   if (b[0] === 0xff && b[1] === 0xd8) {
     let o = 2;
@@ -74,7 +74,8 @@ function imageSize(b) {
 }
 
 // Length and size of an MP4 (mvhd / tkhd boxes)
-function videoInfo(b) {
+function videoInfo(b) { try { return readVideo(b); } catch { return { durationSec: null }; } }
+function readVideo(b) {
   const at = b.indexOf("mvhd");
   if (at < 0) return { durationSec: null };
   const v1 = b[at + 4] === 1;
@@ -94,4 +95,4 @@ function sniff(b) {
   return null;
 }
 
-module.exports = { put, get, remove, checkKey, health, imageSize, videoInfo, sniff };
+module.exports = { put, get, remove, removeAll, checkKey, health, imageSize, videoInfo, sniff };

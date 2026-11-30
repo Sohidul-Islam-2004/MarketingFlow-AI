@@ -363,6 +363,18 @@ async function editOrder(org, orderId, changes, by = "") {
     Object.assign(order, { district: price.zone.district, zone: price.zone.zone, subtotal: price.subtotal, deliveryFee: price.deliveryFee, discount: price.discount, promoCode: price.promoCode, tax: price.tax, taxLines: price.taxLines, total: price.total, weightKg: price.weightKg });
     order.history.push({ status: order.status, by, note: `Order changed: total ${taka(price.total)}` });
   }
+  // A cheap order made expensive needs the same approval as an expensive one
+  const limit = (await policy(org)).highValueOver;
+  if (early && details.length && limit && M.cmp(order.total, limit) > 0) {
+    const { Approval } = require("../models");
+    const known = order.approvalId ? await Approval.findOne({ _id: order.approvalId, organizationId: org }).lean() : null;
+    if (!known || known.status === "rejected" || M.cmp(order.total, known.amount || 0) > 0) {
+      const approval = await require("../platform/approvals").request(org, { kind: "order_high_value", refId: order._id, title: `High-value order #${order.orderNo}`, summary: `${order.customerName} · ${taka(order.total)} (changed by ${by || "staff"})`, amount: order.total, needs: "orders.approve" });
+      order.approvalId = approval._id;
+      if (order.status !== "draft") Object.assign(order, { status: "on_hold", holdReason: `Total is above ${taka(limit)}: waiting for approval`, reserveUntil: null });
+      order.history.push({ status: order.status, by: "system", note: `Total is above ${taka(limit)}: waiting for approval` });
+    }
+  }
   await order.save();
   if ("paid" in changes) await require("./payments").setPaidByHand(org, order, !!changes.paid, by);
   return Order.findOne({ _id: order._id, organizationId: org }).lean();

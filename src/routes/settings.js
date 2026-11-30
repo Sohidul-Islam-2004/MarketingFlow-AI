@@ -47,7 +47,7 @@ router.put("/profile", handle(async (req, res) => {
   const b = req.body;
   if (!String(b.name || "").trim()) throw fail(400, "Business name can't be empty");
   await Organization.updateOne({ _id: req.org }, {
-    name: String(b.name).trim(), phone: String(b.phone || ""), logoUrl: String(b.logoUrl || ""), returnPolicy: String(b.returnPolicy || ""),
+    name: String(b.name).trim().slice(0, 100), phone: String(b.phone || ""), logoUrl: String(b.logoUrl || ""), returnPolicy: String(b.returnPolicy || ""),
     orderPrefix: String(b.orderPrefix || "ORD-").replace(/[^A-Za-z0-9-]/g, "").slice(0, 10) || "ORD-",
   });
   res.json({ ok: true });

@@ -12,7 +12,7 @@ const onDecision = (kind, h) => handlers.set(kind, h);
 
 async function request(org, { kind, refId, title, summary = "", before = null, after = null, amount = 0, needs = "", chain = [], by = null, client = false }) {
   const open = await Approval.findOne({ organizationId: org, kind, refId, status: "pending" });
-  if (open) { Object.assign(open, { title, summary, before, after, amount }); await open.save(); return open; }
+  if (open) { Object.assign(open, { title, summary, before, after, amount, needs, chain, step: 0 }); await open.save(); return open; } // it changed, so everybody looks again
   const a = await Approval.create({ organizationId: org, kind, refId, title, summary, before, after, amount, needs, chain, requestedBy: by?.id || "", requestedByName: by?.name || "system", client });
   await notify(org, `Approval needed: ${title}`, summary, "approvals");
   await require("./events").emit(org, client ? "approval.client" : "approval.requested", { approvalId: a._id, kind, title, needs }, { id: `approval:${a._id}` });

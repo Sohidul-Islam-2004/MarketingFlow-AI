@@ -4,6 +4,7 @@ const crypto = require("crypto");
 const { Conversation, Order, Product, Organization } = require("../models");
 const { handle, fail } = require("../lib/errors");
 const { escapeRegex } = require("../lib/utils");
+const { needBranch } = require("../platform/permissions");
 const messenger = require("../services/messenger");
 const agent = require("../services/agent");
 const support = require("../services/support");
@@ -22,6 +23,7 @@ const listRow = (c) => ({
 async function findConversation(req) {
   const c = await Conversation.findOne({ _id: req.params.id, organizationId: req.org });
   if (!c) throw fail(404, "Chat not found");
+  needBranch(req, c.branchId);
   return c;
 }
 
@@ -110,7 +112,7 @@ router.post("/:id/ai", handle(async (req, res) => {
   res.json({ ok: true });
 }));
 
-router.post("/:id/assign", handle(async (req, res) => res.json(await support.assign(req.org, req.params.id, req.body, req.user.name))));
+router.post("/:id/assign", handle(async (req, res) => { await findConversation(req); res.json(await support.assign(req.org, req.params.id, req.body, req.user.name)); }));
 router.post("/:id/summary", handle(async (req, res) => { const c = await findConversation(req); c.summary = await support.summarise(req.org, c); await c.save(); res.json({ summary: c.summary }); }));
 
 router.post("/:id/status", handle(async (req, res) => {
@@ -150,6 +152,7 @@ router.post("/:id/suggest", handle(async (req, res) => {
 }));
 
 router.delete("/:id", handle(async (req, res) => {
+  await findConversation(req);
   await Conversation.deleteOne({ _id: req.params.id, organizationId: req.org });
   res.json({ ok: true });
 }));

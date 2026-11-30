@@ -7,6 +7,9 @@ const pick = (obj, keys) => Object.fromEntries(Object.entries(obj || {}).filter(
 // "a, b\nc" or ["a","b"] -> ["a","b","c"]
 const toList = (v) => (Array.isArray(v) ? v : String(v || "").split(/\r?\n|,/)).map((s) => String(s).trim()).filter(Boolean);
 
+// The objects of a list that came from outside (anything else is left out)
+const rowsOf = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : []);
+
 // Escape text before putting it in a RegExp
 const escapeRegex = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -28,4 +31,4 @@ function normalizePhone(p) {
 }
 const isValidPhone = (p) => /^01[3-9]\d{8}$/.test(p || "");
 
-module.exports = { DAY, pick, toList, escapeRegex, taka, sleep, dhakaToday, dhakaMidnight, normalizePhone, isValidPhone };
+module.exports = { DAY, pick, toList, rowsOf, escapeRegex, taka, sleep, dhakaToday, dhakaMidnight, normalizePhone, isValidPhone };

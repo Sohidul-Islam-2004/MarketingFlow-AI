@@ -124,8 +124,8 @@ const FIELDS = ["stage", "source", "tags", "district", "orderCount", "totalSpent
 const OPS = { eq: (v) => v, ne: (v) => ({ $ne: v }), gte: (v) => ({ $gte: v }), lte: (v) => ({ $lte: v }), in: (v) => ({ $in: [].concat(v) }) };
 const DATES = ["lastOrderAt", "createdAt"];
 function segmentQuery(rules) {
-  const and = (rules || []).map((r) => {
-    if (!FIELDS.includes(r.field)) throw fail(400, `Segments can't use "${r.field}"`);
+  const and = [].concat(rules || []).map((r) => {
+    if (!FIELDS.includes(r?.field)) throw fail(400, `Segments can't use "${r?.field}"`);
     if (DATES.includes(r.field)) { const at = new Date(Date.now() - Number(r.value) * DAY); return { [r.field]: r.op === "older_than_days" ? { $lt: at, $ne: null } : { $gte: at } }; }
     if (!OPS[r.op]) throw fail(400, `Unknown comparison ${r.op}`);
     const v = ["orderCount", "totalSpent", "returns", "score", "loyaltyPoints"].includes(r.field) ? Number(r.value) : r.value;

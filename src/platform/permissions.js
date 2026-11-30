@@ -38,6 +38,9 @@ const ROLES = {
   client_reviewer: { name: "Client Reviewer", permissions: ["overview.view", "content.view", "content.approve", "media.view", "ads.view", "ads.approve", "analytics.view"] },
 };
 
+// ["orders.*"] -> ["orders.view", "orders.edit", …]
+const expand = (list) => (list || []).flatMap((p) => (p === "*" ? PERMISSIONS : p.endsWith(".*") ? (MODULES[p.slice(0, -2)] || []).map((a) => `${p.slice(0, -2)}.${a}`) : [p]));
+
 // "orders.*" and "*" cover everything below them
 function allows(granted, wanted) {
   if (!wanted) return true;
@@ -73,7 +76,9 @@ const SPECIAL = [
   ["POST", /^\/products\/[^/]+\/adjust$/, "inventory.edit"], ["POST", /^\/orders\/quote$/, "orders.view"], ["POST", /^\/inbox\/simulate$/, "inbox.reply"],
 ];
 
+// Express finds routes without looking at upper / lower case, so the policy doesn't either
 function permissionFor(method, path) {
+  path = path.toLowerCase();
   const special = SPECIAL.find(([m, re]) => m === method && re.test(path));
   if (special) return special[2];
   const row = POLICY.find(([start]) => path === start || path.startsWith(start + "/"));
@@ -101,4 +106,4 @@ function needBranch(req, branchId) {
 }
 const branchFilter = (req) => (req.branchIds?.length ? { branchId: { $in: [...req.branchIds, null] } } : {});
 
-module.exports = { PERMISSIONS, MODULES, ROLES, allows, permissionFor, enforcePolicy, can, need, needAsset, needBranch, branchFilter };
+module.exports = { PERMISSIONS, MODULES, ROLES, expand, allows, permissionFor, enforcePolicy, can, need, needAsset, needBranch, branchFilter };

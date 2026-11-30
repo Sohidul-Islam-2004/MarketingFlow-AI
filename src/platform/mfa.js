@@ -5,6 +5,7 @@ const { encrypt, decrypt, sha256 } = require("../lib/crypto");
 const { fail } = require("../lib/errors");
 const { runSystem } = require("../lib/tenant");
 const { forgetSessions } = require("../middleware/auth");
+const { rateLimit } = require("./queue");
 
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 const toBase32 = (buf) => { let bits = ""; for (const b of buf) bits += b.toString(2).padStart(8, "0"); return bits.match(/.{1,5}/g).map((x) => B32[parseInt(x.padEnd(5, "0"), 2)]).join(""); };
@@ -31,6 +32,8 @@ async function setup(user) {
 async function verify(userId, input, { confirm = false } = {}) {
   const f = await MfaFactor.findOne({ userId });
   if (!f || (!f.confirmedAt && !confirm)) throw fail(400, "Two-step login is not set up");
+  // per person, not per login: logging in again doesn't give new tries
+  if (!(await rateLimit(`mfa:${userId}`, 12, 900)).ok) throw fail(429, "Too many codes. Wait 15 minutes.");
   const code = String(input || "").replace(/\s/g, "");
   const secret = decrypt(f.secret);
   for (const step of [stepNow(), stepNow() - 1]) {

@@ -9,6 +9,7 @@ const { notify } = require("../lib/notify");
 const { emit } = require("../platform/events");
 const { runSystem, runTenant } = require("../lib/tenant");
 const { SANDBOX } = require("../config");
+const { withLock } = require("../platform/queue");
 
 const STATES = ["created", "picked", "in_transit", "out_for_delivery", "delivered", "partial", "failed", "cancelled", "returning", "returned"];
 const api = async (url, { method = "POST", headers = {}, body } = {}) => {
@@ -68,7 +69,7 @@ const ADAPTERS = {
     async track(c, s) {
       const r = await api(`${this.host}/orders/${s.providerId}/info`, { method: "GET", headers: await this.headers(c) });
       const t = String(r.data?.order_status || "").toLowerCase();
-      const status = /deliver/.test(t) && !/partial|fail/.test(t) ? "delivered" : /partial/.test(t) ? "partial" : /return/.test(t) ? "returning" : /transit|hub|sorting/.test(t) ? "in_transit" : /picked/.test(t) ? "picked" : /hold|fail/.test(t) ? "failed" : null;
+      const status = /^delivered/.test(t) ? "delivered" : /partial/.test(t) ? "partial" : /assigned for delivery|out for delivery/.test(t) ? "out_for_delivery" : /return/.test(t) ? "returning" : /transit|hub|sorting/.test(t) ? "in_transit" : /picked/.test(t) ? "picked" : /hold|fail/.test(t) ? "failed" : null;
       return status ? { status, note: t } : null;
     },
     cancel: async () => { throw fail(400, "Pathao parcels are cancelled in the Pathao panel"); },
@@ -113,7 +114,13 @@ function addressProblems(order) {
   return p;
 }
 
-async function createShipment(org, { orderId, courierKey, weightKg, items, kind = "delivery", pickupAt }, by) {
+// two clicks (or two people) book one parcel
+async function createShipment(org, input, by) {
+  const s = await withLock(`ship:${org}:${input.orderId}`, 90000, () => book(org, input, by));
+  if (!s) throw fail(409, "A parcel for this order is being booked right now");
+  return s;
+}
+async function book(org, { orderId, courierKey, weightKg, items, kind = "delivery", pickupAt }, by) {
   const order = await Order.findOne({ _id: orderId, organizationId: org }).lean();
   if (!order) throw fail(404, "Order not found");
   if (kind === "delivery") {
@@ -182,7 +189,8 @@ async function trackOne(org, id) {
 
 // Every 30 minutes: ask the couriers about parcels on the way
 async function pollAll() {
-  const rows = await runSystem(() => Shipment.find({ status: { $in: ["created", "picked", "in_transit", "out_for_delivery", "returning"] }, courierKey: { $nin: ["manual", "sandbox"] } }).select("organizationId").limit(1000).lean());
+  // "failed" can be a parcel on hold that is delivered later, so booked ones are asked for two more weeks
+  const rows = await runSystem(() => Shipment.find({ courierKey: { $nin: ["manual", "sandbox"] }, providerId: { $ne: "" }, $or: [{ status: { $in: ["created", "picked", "in_transit", "out_for_delivery", "returning"] } }, { status: "failed", lastEventAt: { $gt: new Date(Date.now() - 14 * 86400e3) } }] }).select("organizationId").limit(1000).lean());
   for (const s of rows) await runTenant(s.organizationId, () => trackOne(s.organizationId, s._id)).catch((e) => console.warn("track:", e.message));
   return rows.length;
 }

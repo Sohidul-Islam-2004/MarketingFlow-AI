@@ -3,6 +3,7 @@
 // link = { url, key, secret } (already decrypted)
 
 // HTML -> plain text (keeps line breaks between paragraphs / list items, decodes &amp; &#2476; …)
+const { safeFetch } = require("../../lib/web");
 const ENTITY = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—", hellip: "…", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“" };
 const strip = (html) => String(html || "")
   .replace(/<\s*(br|\/p|\/li|\/h\d|\/div)\s*\/?>/gi, "\n").replace(/<li[^>]*>/gi, "• ").replace(/<[^>]+>/g, " ")
@@ -20,7 +21,7 @@ function siteOf(link) {
 async function call(link, path, { method = "GET", body, query = {} } = {}) {
   const url = new URL(`${siteOf(link)}/wp-json/wc/v3${path}`);
   for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
-  const send = (headers) => fetch(url, { method, headers: { "Content-Type": "application/json", ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) });
+  const send = (headers) => safeFetch(url, { method, headers: { "Content-Type": "application/json", ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) });
   let res = await send({ Authorization: `Basic ${Buffer.from(`${link.key}:${link.secret}`).toString("base64")}` }).catch((e) => { throw new Error(`Could not reach the website (${e.message})`); });
   if (res.status === 401) { // some hosting drops the Authorization header: the keys go in the address instead
     url.searchParams.set("consumer_key", link.key);

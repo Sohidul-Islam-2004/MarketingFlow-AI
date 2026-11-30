@@ -27,7 +27,8 @@ function crud(router, path, Model, { fields, required = [], search = [], sort = 
     if (after) await after(doc, req);
     res.json(doc);
   }));
-  router.put(`${path}/:id`, handle(async (req, res) => {
+  const one = `${path === "/" ? "" : path}/:id`;
+  router.put(one, handle(async (req, res) => {
     const doc = await Model.findOne({ _id: req.params.id, ...own(req) });
     if (!doc) throw fail(404, "Not found");
     const data = clean(req);
@@ -39,7 +40,7 @@ function crud(router, path, Model, { fields, required = [], search = [], sort = 
     if (after) await after(doc, req);
     res.json(doc);
   }));
-  if (!noDelete) router.delete(`${path}/:id`, handle(async (req, res) => {
+  if (!noDelete) router.delete(one, handle(async (req, res) => {
     if (canDelete) await canDelete(req);
     const r = await Model.deleteOne({ _id: req.params.id, ...own(req) });
     if (!r.deletedCount) throw fail(404, "Not found");

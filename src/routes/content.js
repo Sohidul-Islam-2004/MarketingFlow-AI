@@ -102,6 +102,7 @@ router.post("/:id/schedule", handle(async (req, res) => {
   for (const t of item.targets) needAsset(req, t.accountId);
   await flow.gate(req.org, item);
   if (LOCKED.includes(item.status)) throw fail(400, `This post is ${item.status}`);
+  if (item.targets.some((t) => t.status === "on_facebook")) throw fail(400, "Facebook is keeping this post for its time. Press Unschedule first");
   const when = new Date(req.body.scheduledAt);
   if (isNaN(when)) throw fail(400, "Choose a date and time");
   if (when < Date.now() - 60e3) throw fail(400, "That time is in the past");
@@ -153,6 +154,8 @@ router.post("/:id/restore/:n", handle(async (req, res) => {
 router.post("/:id/manual", handle(async (req, res) => {
   const item = await findItem(req);
   need(req, "content.publish");
+  if (LOCKED.includes(item.status) && item.status !== "Partly published") throw fail(400, `This post is ${item.status}`);
+  if (item.targets.some((t) => t.status === "on_facebook")) throw fail(400, "Facebook is keeping this post for its time. Press Unschedule first");
   await flow.gate(req.org, item);
   item.targets.forEach((t) => Object.assign(t, { status: "published", permalink: String(req.body.permalink || "").slice(0, 300), error: null }));
   Object.assign(item, { status: "Published", publishedAt: new Date(), manualReason: "published by hand" });
@@ -171,9 +174,11 @@ router.post("/posts/bulk", handle(async (req, res) => {
     const when = new Date(+start + i * every);
     try {
       for (const t of item.targets) needAsset(req, t.accountId);
+      if (LOCKED.includes(item.status) || item.targets.some((t) => t.status === "on_facebook")) throw fail(400, `"${item.title}" is already ${item.status}`); // never posted twice
       await flow.gate(req.org, item);
       const problems = await publisher.checkItem(item, { schedule: true });
       if (problems.length) throw fail(400, problems.join(" · "));
+      item.targets.forEach((t) => Object.assign(t, { status: "pending", attempts: 0, error: null }));
       await publisher.scheduleOnFacebook(item, when);
       Object.assign(item, { scheduledAt: when, status: "Scheduled" });
       await item.save();

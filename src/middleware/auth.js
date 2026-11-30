@@ -15,7 +15,8 @@ const MFA_FRESH = 10 * 60e3; // sensitive actions need a code from the last 10 m
 
 function readCookie(req, name) {
   const pair = String(req.headers.cookie || "").split(";").map((c) => c.trim()).find((c) => c.startsWith(name + "="));
-  return pair ? decodeURIComponent(pair.slice(name.length + 1)) : null;
+  if (!pair) return null;
+  try { return decodeURIComponent(pair.slice(name.length + 1)); } catch { return null; } // a broken cookie = not logged in
 }
 
 function writeCookie(req, res, value, maxAgeSeconds) {

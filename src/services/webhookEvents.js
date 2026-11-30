@@ -48,7 +48,7 @@ async function whatsapp(org, entry) {
   for (const ch of entry.changes || []) {
     const v = ch.value || {};
     await WhatsAppNumber.updateOne({ organizationId: org, phoneNumberId: String(v.metadata?.phone_number_id || "") }, { lastWebhookAt: new Date() });
-    for (const st of v.statuses || []) if (st.status === "failed") await OutboundMessage.updateMany({ organizationId: org, refId: st.id }, { status: "failed", error: st.errors?.[0]?.title || "failed" });
+    for (const st of v.statuses || []) if (st.status === "failed" && st.id) await OutboundMessage.updateMany({ organizationId: org, providerId: st.id }, { status: "failed", error: st.errors?.[0]?.title || "failed" });
     for (const m of v.messages || []) {
       const psid = `wa_${m.from}`;
       const text = m.text?.body || m.button?.text || m.interactive?.button_reply?.title || m.interactive?.list_reply?.title || (m.type ? `[${m.type === "voice" ? "audio" : m.type}]` : "");

@@ -163,7 +163,7 @@ async function nextStep(org, id, workflow = null) {
 }
 
 async function finish(org, id, { status, output = null, error = "", n8nExecutionId = "" }) {
-  const run = await WorkflowRun.findOneAndUpdate({ _id: id, organizationId: org, status: { $nin: ["succeeded"] } }, { status, output, error, finishedAt: new Date(), ...(n8nExecutionId ? { n8nExecutionId: String(n8nExecutionId) } : {}) }, { new: true }).lean();
+  const run = await WorkflowRun.findOneAndUpdate({ _id: id, organizationId: org, status: { $nin: status === "failed" ? ["succeeded", "failed"] : ["succeeded"] } }, { status, output, error, finishedAt: new Date(), ...(n8nExecutionId ? { n8nExecutionId: String(n8nExecutionId) } : {}) }, { new: true }).lean();
   if (run && status === "failed") {
     await DeadLetter.create({ organizationId: org, source: run.workflowKey, refId: id, payload: run.payload, error: error || "failed", attempts: run.attempts });
     await require("../lib/notify").notify(org, `Automation stopped: ${run.workflowKey}`, error, "automation", { push: false });

@@ -3,9 +3,9 @@
 const fail = (status, message, code) => Object.assign(new Error(message), { status, ...(code ? { code } : {}) });
 
 // Wraps an async route so thrown errors become JSON responses.
-const handle = (fn) => async (req, res, next) => {
+const handle = (fn) => async (req, res, next, ...more) => {
   try {
-    await fn(req, res, next);
+    await fn(req, res, next, ...more);
   } catch (err) {
     if (res.headersSent) { console.error(`${req.method} ${req.originalUrl}:`, err); return res.end(); }
     if (err.status) return res.status(err.status).json({ error: err.message, ...(typeof err.code === "string" ? { code: err.code } : {}) });

@@ -2,7 +2,7 @@
 const router = require("express").Router();
 const { Order, Organization } = require("../models");
 const { handle, fail } = require("../lib/errors");
-const { escapeRegex, dhakaMidnight, DAY, taka } = require("../lib/utils");
+const { escapeRegex, dhakaMidnight, DAY, taka, rowsOf } = require("../lib/utils");
 const orders = require("../services/orders");
 const { need, needBranch, branchFilter, can } = require("../platform/permissions");
 
@@ -29,14 +29,20 @@ router.get("/", handle(async (req, res) => {
   const [rows, total, byStatus] = await Promise.all([
     Order.find(filter).sort({ createdAt: -1 }).skip((page - 1) * perPage).limit(perPage).lean(),
     Order.countDocuments(filter),
-    Order.aggregate([{ $match: { organizationId: req.org } }, { $group: { _id: "$status", n: { $sum: 1 } } }]),
+    Order.aggregate([{ $match: { organizationId: req.org, ...branchFilter(req) } }, { $group: { _id: "$status", n: { $sum: 1 } } }]),
   ]);
   res.json({ rows, total, page, pages: Math.max(1, Math.ceil(total / perPage)), counts: Object.fromEntries(byStatus.map((s) => [s._id, s.n])), labels: orders.STATUS_LABEL, next: orders.NEXT });
 }));
 
+// Branch rights count for every address of one order, not only for the list
+router.param("id", handle(async (req, res, next, id) => {
+  if (req.branchIds?.length) needBranch(req, (await Order.findOne({ _id: id, organizationId: req.org }).select("branchId").lean())?.branchId);
+  next();
+}));
+
 router.get("/export.csv", handle(async (req, res) => {
   const rows = await Order.find({ ...listQuery(req.org, req.query), ...branchFilter(req) }).sort({ createdAt: -1 }).limit(10000).lean();
-  const cell = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const cell = (v) => `"${String(v ?? "").replace(/^([=+\-@\t\r])/, "'$1").replace(/"/g, '""')}"`; // Excel must not run text as a formula
   const header = ["Order", "Date", "Status", "Customer", "Phone", "Address", "District", "Items", "Subtotal", "Delivery", "Discount", "Total", "Payment", "Paid", "Courier", "Tracking"];
   const lines = rows.map((o) => [o.orderNo, new Date(o.createdAt).toISOString().slice(0, 16).replace("T", " "), orders.STATUS_LABEL[o.status], o.customerName, o.phone, o.address, o.district, o.items.map((i) => `${i.name}${i.variantName ? ` (${i.variantName})` : ""} x${i.qty}`).join("; "), o.subtotal, o.deliveryFee, o.discount, o.total, o.paymentMethod, o.paid ? "yes" : "no", o.courierName, o.trackingNo].map(cell).join(","));
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
@@ -46,7 +52,7 @@ router.get("/export.csv", handle(async (req, res) => {
 
 // Price preview for the order form
 router.post("/quote", handle(async (req, res) => {
-  const items = (req.body.items || []).filter((i) => i.productId);
+  const items = rowsOf(req.body.items).filter((i) => i.productId);
   if (!items.length) return res.json({ subtotal: 0, deliveryFee: 0, discount: 0, total: 0, zone: null });
   const p = await orders.priceOrder(req.org, { ...req.body, items });
   res.json({ subtotal: p.subtotal, deliveryFee: p.deliveryFee, discount: p.discount, total: p.total, zone: p.zone });

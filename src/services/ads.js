@@ -76,9 +76,11 @@ async function saveCampaign(org, id, b, user) {
   if (!c) throw fail(404, "Campaign not found");
   if (c.metaId) throw fail(400, "This campaign is live at Meta: use \"Propose a change\"");
   Object.assign(c, set);
+  if (c.status === "in_review") c.status = "draft"; // changed: it has to be sent for approval again
   await c.save();
   return c.toObject();
 }
+const backToDraft = (org, campaignId) => Campaign.updateOne({ _id: campaignId, organizationId: org, status: "in_review" }, { status: "draft" });
 
 function cleanAudience(a = {}) {
   if (studio.SENSITIVE.test(JSON.stringify(a))) throw fail(400, "Targeting must not use sensitive or protected characteristics");
@@ -92,8 +94,11 @@ async function saveAdSet(org, id, b) {
   const audience = cleanAudience(b.audience);
   if (c.specialCategories.length && (audience.ageMin > 18 || audience.ageMax < 65)) throw fail(400, "Special ad categories can't use age limits");
   const set = { campaignId: c._id, name: String(b.name || `${c.name} · set`).slice(0, 120), budget: Number(b.budget) || 0, budgetType: b.budgetType || "daily", optimisationGoal: goal, billingEvent: "IMPRESSIONS", bidStrategy: b.bidStrategy || "LOWEST_COST_WITHOUT_CAP", audience, placements: { automatic: !b.placements?.length, list: [].concat(b.placements || []).filter((p) => PLACEMENTS.includes(p)) }, conversionLocation: b.conversionLocation || "WEBSITE", startAt: b.startAt || c.startAt, endAt: b.endAt || c.endAt };
+  await backToDraft(org, c._id);
   if (!id) return (await AdSet.create({ organizationId: org, ...set })).toObject();
-  return AdSet.findOneAndUpdate({ _id: id, organizationId: org, metaId: null }, set, { new: true }).lean();
+  const saved = await AdSet.findOneAndUpdate({ _id: id, organizationId: org, metaId: null }, set, { new: true }).lean();
+  if (!saved) throw fail(400, "This ad set is live at Meta: use \"Propose a change\"");
+  return saved;
 }
 async function saveAd(org, id, b) {
   const s = await AdSet.findOne({ _id: b.adSetId, organizationId: org }).lean();
@@ -109,7 +114,9 @@ async function saveAd(org, id, b) {
   const set = { adSetId: s._id, campaignId: c._id, name: String(b.name || `${s.name} · ad`).slice(0, 120), pageId: String(b.pageId), instagramId: String(b.instagramId || ""), primaryText: String(b.primaryText || ""), headline: String(b.headline || "").slice(0, 255), description: String(b.description || "").slice(0, 255), cta: b.cta || "LEARN_MORE", destinationUrl: b.destinationUrl || c.landingUrl, assetId: b.assetId || null, variantLabel: String(b.variantLabel || ""), trackingParams: "" };
   set.trackingParams = utm(c, set);
   if (!set.destinationUrl && !["MESSAGE_PAGE", "WHATSAPP_MESSAGE"].includes(set.cta)) throw fail(400, "Write the page the ad opens");
+  await backToDraft(org, c._id);
   const row = id ? await Ad.findOneAndUpdate({ _id: id, organizationId: org, metaId: null }, set, { new: true }).lean() : (await Ad.create({ organizationId: org, ...set })).toObject();
+  if (!row) throw fail(400, "This ad is live at Meta and can't change here");
   return { ...row, checks };
 }
 async function tree(org, campaignId) {
@@ -242,7 +249,11 @@ async function applyChange(org, ref, after, by, extra = {}) {
   await x.save();
   await log(org, entity, id, "change", before, after, by, extra);
 }
-approvals.onDecision("campaign_create", { approve: (org, a, by) => createAtMeta(org, a.refId, by), reject: (org, a, by, note) => Campaign.updateOne({ _id: a.refId, organizationId: org }, { status: "draft", feedback: note }) });
+approvals.onDecision("campaign_create", { approve: async (org, a, by) => {
+  const c = await Campaign.findOne({ _id: a.refId, organizationId: org }).select("status metaId").lean();
+  if (!c || (c.status !== "in_review" && !c.metaId)) throw fail(409, "The campaign was changed after it was sent for approval. It has to be sent again.");
+  return createAtMeta(org, a.refId, by);
+}, reject: (org, a, by, note) => Campaign.updateOne({ _id: a.refId, organizationId: org }, { status: "draft", feedback: note }) });
 approvals.onDecision("campaign_activate", { approve: (org, a, by) => setStatus(org, a.refId, "ACTIVE", by) });
 approvals.onDecision("ad_change", { approve: (org, a, by) => applyChange(org, a.refId, a.after, by, { approvalId: a._id }) });
 approvals.onDecision("recommendation", { approve: async (org, a, by) => { if (a.after?.status === "PAUSED") await setStatus(org, a.refId, "PAUSED", by, "approval"); else if (a.after?.budget) await applyChange(org, a.before.ref, { budget: a.after.budget }, by, { approvalId: a._id, mode: "approval" }); await Recommendation.updateMany({ organizationId: org, approvalId: a._id }, { status: "applied" }); }, reject: (org, a) => Recommendation.updateMany({ organizationId: org, approvalId: a._id }, { status: "dismissed" }) });
