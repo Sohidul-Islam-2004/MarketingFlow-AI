@@ -289,3 +289,30 @@ test("no dollars for a taka shop", () => {
   for (const t of ["BDT 55.99", "৳500", "55 taka", "A clear plan"]) assert.deepEqual(V.wrongCurrency(t, "BDT"), [], t);
   assert.deepEqual(V.wrongCurrency("$5", "USD"), []);
 });
+
+test("a slow answer is kept for the person who asked", async () => {
+  const { handle, fail } = require("../src/lib/errors"), later = require("../src/lib/later");
+  const make = () => { const r = { statusCode: 200, headersSent: false, status(c) { r.statusCode = c; return r; }, json(b) { return r.send(JSON.stringify(b)); }, send(b) { r.body = JSON.parse(b); r.headersSent = true; return r; } }; return r; };
+  const ask = async (id, user = "u1") => { const r = make(); await later.answer({ params: { id }, org: "o1", user: { id: user } }, r); return r; };
+  const slow = async (work, headers = { "x-later": "1" }) => {
+    const req = { method: "POST", org: "o1", user: { id: "u1" }, headers }, res = make(), stop = later.start(req, res, 10);
+    const run = handle(work)({ ...req, headers: {} }, res).finally(stop);
+    await new Promise((r) => setTimeout(r, 40));
+    return { res: { code: res.statusCode, body: res.body }, run };
+  };
+  const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const a = await slow(async (_q, r) => r.status(201).json(await wait(90).then(() => ({ made: 1 }))));
+  assert.equal(a.res.code, 202);
+  assert.equal((await ask(a.res.body.later)).statusCode, 202, "still working");
+  assert.equal((await ask(a.res.body.later, "u2")).statusCode, 410, "not for other people");
+  await a.run;
+  const done = await ask(a.res.body.later);
+  assert.deepEqual([done.statusCode, done.body], [201, { made: 1 }]);
+  const b = await slow(async () => { await wait(90); throw fail(409, "Too late", "LATE"); });
+  await b.run;
+  assert.deepEqual([(await ask(b.res.body.later)).statusCode, (await ask(b.res.body.later)).body.code], [409, "LATE"]);
+  const c = await slow(async (_q, r) => { await wait(90); r.json({ plain: 1 }); }, {});
+  await c.run;
+  assert.equal((await ask("x")).statusCode, 410);
+  assert.equal(c.res.body, undefined, "other callers just wait");
+});

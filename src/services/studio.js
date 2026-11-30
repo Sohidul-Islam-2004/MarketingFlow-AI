@@ -109,17 +109,21 @@ function overlap(topic, recent) {
 }
 
 async function plan(org, { brandId, briefId, from, days = 7, perWeek = 5, goal = "sales", platforms = ["Facebook"], language = "bn", productIds = [] }) {
+  const whole = (v, low, high, what) => { const x = Math.round(Number(v)); if (!(x >= low && x <= high)) throw fail(400, `${what}: ${low} to ${high}`); return x; };
+  days = whole(days, 1, 60, "Days"); perWeek = whole(perWeek, 1, 21, "Posts per week");
+  const start = from ? new Date(from) : new Date();
+  if (Number.isNaN(+start)) throw fail(400, "The start date is not a date");
+  platforms = [].concat(platforms || []); productIds = [].concat(productIds || []);
   const f = await facts(org, { brandId, productIds });
   const [pillars, personas, posts] = await Promise.all([ContentPillar.find({ organizationId: org, active: true }).lean(), Persona.find({ organizationId: org }).lean(), ContentItem.find({ organizationId: org }).select("title text createdAt").sort({ createdAt: -1 }).limit(30).lean()]);
   const recent = posts.map((p) => ({ title: p.title || p.text.slice(0, 60), text: `${p.title} ${p.text}`, at: p.createdAt }));
   const formats = [...new Set(platforms.flatMap((p) => FORMATS[p] || FORMATS.Facebook))];
-  const n = Math.max(1, Math.min(12, Math.round((days / 7) * perWeek)));
-  const start = from ? new Date(from) : new Date();
+  const n = Math.max(1, Math.min(10, Math.round((days / 7) * perWeek)));
   const funnel = ["awareness", "consideration", "conversion", "retention"];
   const fallback = () => ({ ideas: Array.from({ length: n }, (_, i) => { const pl = pillars[i % Math.max(1, pillars.length)]; const p = f.products[i % Math.max(1, f.products.length)]; return { day: Math.floor((i * days) / n) + 1, topic: `${pl?.name || "product"}: ${p?.name || f.brand.name}`, hook: p?.name || f.brand.name, message: p ? `${p.name} ৳${priceOf(p, p.variants[0])}` : "", cta: "ইনবক্স করুন", funnel: funnel[i % 4], format: formats[i % formats.length], pillar: pl?.name || "product", direction: "Use the product photo with the brand template" }; }) });
   const r = await gateway.run({
-    org, task: "content.plan", brand: f.brand, factsText: f.text, grounding: f.amounts, cacheTags: f.tags, fresh: true,
-    user: `${f.text}\nGOAL: ${goal}. DAYS: ${days}. IDEAS: ${n}. LANGUAGE of hook, message and CTA: ${language}.\nALLOWED FORMATS: ${formats.join(", ")}\nPILLARS: ${pillars.map((p) => `${p.name} ${p.share}%`).join(", ")}\nAUDIENCES: ${personas.map((p) => `${p.name}: ${p.needs}`).join("; ") || "general"}\nRECENT TOPICS (don't repeat): ${recent.slice(0, 12).map((x) => x.title).join("; ")}`,
+    org, task: "content.plan", maxTokens: 600 + n * 300, timeoutMs: 240e3, brand: f.brand, factsText: f.text, grounding: f.amounts, cacheTags: f.tags, fresh: true,
+    user: `${f.text}\nGOAL: ${goal}. DAYS: ${days}. IDEAS: ${n}. LANGUAGE of hook, message and CTA: ${language}.\nALLOWED FORMATS: ${formats.join(", ")}\nPILLARS: ${pillars.map((p) => `${p.name} ${p.share}%`).join(", ")}\nAUDIENCES: ${personas.map((p) => `${p.name}: ${String(p.needs || "").replace(/(under|below|within)?\s*(৳|tk\.?|bdt)?\s*[\d০-৯][\d০-৯,.]*\s*(taka|tk|টাকা)?/gi, " ").trim()}`).join("; ") || "general"}\nRECENT TOPICS (don't repeat): ${recent.slice(0, 12).map((x) => x.title).join("; ")}`,
     validate: (d) => (Array.isArray(d.ideas) && d.ideas.length ? [] : ["ideas is empty"]), degraded: fallback,
   });
   const ideas = [];

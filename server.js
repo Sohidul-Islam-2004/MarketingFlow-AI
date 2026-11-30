@@ -72,6 +72,7 @@ app.get("/auth/facebook/callback", meta.finishConnect);
 // Everything below needs a logged-in user (req.user, req.org), the right permission, and stays in the workspace
 app.use("/api", noOperators, requireLogin, auditRequests, enforcePolicy);
 app.use("/api", require("./src/routes/overview"));
+app.get("/api/later/:id", (req, res, next) => require("./src/lib/later").answer(req, res).catch(next));
 app.use("/api/me", W.me);
 app.use("/api/workspaces", W.workspaces);
 app.use("/api/onboarding", W.onboarding);

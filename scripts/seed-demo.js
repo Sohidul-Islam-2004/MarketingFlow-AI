@@ -385,6 +385,8 @@ async function clearOwn() {
   }
   for (const [name, m] of HELD) if (!LOGS.includes(name)) n += (await m.collection.deleteMany({ organizationId: ORG, _id: { $nin: saved.keep[name] || [] } })).deletedCount;
   await M.ShopScan.deleteOne({ _id: ORG });
+  const gone = (await M.User.find({ organizationId: ORG, avatar: /^\/photos\// }).select("avatar").lean()).filter((u) => u.avatar);
+  for (const u of gone) if (!(await M.Photo.exists({ _id: u.avatar.split("/").pop() }))) await M.User.updateOne({ _id: u._id }, { avatar: "" });
   await M.Organization.collection.replaceOne({ _id: ORG }, saved.organization);
   for (const b of saved.brands || []) await M.Brand.collection.replaceOne({ _id: b._id }, b);
   await M.Counter.deleteMany({ _id: { $regex: `:${ORG.replace(/[^\w-]/g, "")}$` } });
