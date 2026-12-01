@@ -165,7 +165,7 @@ router.post("/:id/manual", handle(async (req, res) => {
 }));
 // Many posts at once: { ids, start, everyHours }. Posts that go to several platforms must have been looked at (copyReviewed).
 router.post("/posts/bulk", handle(async (req, res) => {
-  const rows = await ContentItem.find({ organizationId: req.org, _id: { $in: (req.body.ids || []).map(String) } });
+  const rows = await ContentItem.find({ organizationId: req.org, _id: { $in: [].concat(req.body.ids || []).map(String) } });
   const start = new Date(req.body.start), every = Math.max(1, Number(req.body.everyHours) || 24) * 3600e3;
   if (isNaN(start) || start < Date.now()) throw fail(400, "Choose a start in the future");
   if (rows.some((r) => new Set(r.targets.map((t) => t.platform)).size > 1) && !req.body.copyReviewed) throw fail(409, "Some posts go to Facebook and Instagram with the same text. Check the copy first.", "COPY_REVIEW");

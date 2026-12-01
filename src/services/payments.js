@@ -6,6 +6,7 @@
 const crypto = require("crypto");
 const { Payment, PaymentAttempt, Refund, Order, GatewayAccount, Reconciliation, WebhookEvent } = require("../models");
 const { fail } = require("../lib/errors");
+const { rowsOf } = require("../lib/utils");
 const M = require("../lib/money");
 const { encrypt, decrypt } = require("../lib/crypto");
 const { PAYMENT_WEBHOOK_SECRET, PUBLIC_BASE_URL, SANDBOX } = require("../config");
@@ -279,7 +280,10 @@ approvals.onDecision("order_high_value", {
 
 /* ---------- reconciliation + revenue ---------- */
 // rows = the gateway's / bank's own list: [{ ref, amount }]. Every difference is listed.
-async function reconcile(org, { gateway, from, to, rows = [] }) {
+async function reconcile(org, { gateway, from, to, rows: given }) {
+  if (isNaN(new Date(from)) || isNaN(new Date(to)) || from == null || to == null) throw fail(400, "Choose the dates");
+  const rows = rowsOf(given).filter((r) => r.ref != null && String(r.ref).trim());
+  gateway = String(gateway || "");
   const ours = await Payment.find({ organizationId: org, gateway, status: "paid", verifiedAt: { $gte: new Date(from), $lt: new Date(new Date(to).getTime() + 86400e3) } }).lean();
   const theirs = new Map(rows.map((r) => [String(r.ref).trim(), Number(r.amount)]));
   const out = ours.map((p) => {

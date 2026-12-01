@@ -87,7 +87,7 @@ router.put("/customers/:org", handle(async (req, res) => {
   if (req.body.phone !== undefined) set.phone = String(req.body.phone).trim();
   if (req.body.plan !== undefined) { if (!(await models.Plan.exists({ key: String(req.body.plan) }))) throw fail(400, "Unknown plan"); set.plan = String(req.body.plan); }
   if (req.body.expiresAt !== undefined) set.expiresAt = readDate(req.body.expiresAt);
-  if (req.body.suspended !== undefined) { if (req.params.org === req.org && req.body.suspended) throw fail(400, "You can't suspend your own workspace"); set.suspended = !!req.body.suspended; }
+  if (req.body.suspended !== undefined) { if (req.body.suspended && (req.params.org === req.org || (await S.platformOrgs()).includes(req.params.org))) throw fail(400, "You can't suspend the platform's own workspace"); set.suspended = !!req.body.suspended; }
   const before = await Organization.findOneAndUpdate({ _id: req.params.org }, { $set: set }).select("name phone plan expiresAt suspended").lean();
   if (!before) throw fail(404, "Customer not found");
   if (set.plan && set.plan !== before.plan) await models.Subscription.updateOne({ organizationId: before._id }, { planKey: set.plan, customPrice: null });
@@ -182,6 +182,7 @@ router.post("/pages/:id/ai", handle(async (req, res) => {
   const page = await SocialAccount.findById(req.params.id).lean();
   if (!page) throw fail(404, "Page not found");
   await setShopAI(page.organizationId, !!req.body.on);
+  await audit(page.organizationId, "page.ai", { actor: req.user, ip: req.ip, requestId: req.requestId, entity: "page", entityId: page._id, summary: `${page.accountName}: AI ${req.body.on ? "on" : "off"}` });
   res.json({ ok: true });
 }));
 
@@ -189,6 +190,7 @@ router.delete("/pages/:id", handle(async (req, res) => {
   const page = await SocialAccount.findById(req.params.id).select("+accessToken");
   if (!page) throw fail(404, "Page not found");
   await disconnectPage(page);
+  await audit(page.organizationId, "page.disconnected", { actor: req.user, ip: req.ip, requestId: req.requestId, entity: "page", entityId: page._id, summary: page.accountName });
   res.json({ ok: true });
 }));
 

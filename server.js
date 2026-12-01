@@ -126,8 +126,10 @@ app.use((err, req, res, _next) => {
   res.status(500).json({ error: "Something went wrong on the server", requestId: req.requestId });
 });
 
-// Text from outside can never become a database operator ({ "$ne": … })
+// Text from outside can never become a database operator ({ "$ne": … }). A null character can't be searched or saved.
 function noOperators(req, res, next) {
+  const has = (v, depth = 0) => (typeof v === "string" ? v.includes("\0") : !!v && typeof v === "object" && depth < 20 && Object.values(v).some((x) => has(x, depth + 1)));
+  if (/%00/.test(req.originalUrl) || has(req.body)) return res.status(400).json({ error: "The text has a character that is not allowed" });
   const bad = (v, depth = 0) => v && typeof v === "object" && depth < 20 && Object.entries(v).some(([k, x]) => k.startsWith("$") || bad(x, depth + 1));
   if (bad(req.body)) return res.status(400).json({ error: "Field names can't start with $" });
   next();

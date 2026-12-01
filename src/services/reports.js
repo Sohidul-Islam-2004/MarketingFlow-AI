@@ -9,7 +9,8 @@ const { runSystem, runTenant } = require("../lib/tenant");
 const { DAY } = require("../lib/utils");
 
 async function build(org, { kind = "marketing", days = 7, from, to } = {}) {
-  const p = from && to ? { from: new Date(from), to: new Date(to) } : metrics.period(days);
+  const p = from && to ? { from: new Date(from), to: new Date(to) } : metrics.period(Math.min(366, Math.max(1, Math.floor(Number(days)) || 7)));
+  if (isNaN(p.from) || isNaN(p.to) || p.from > p.to) throw fail(400, "Check the dates");
   const [camps, organic, sales, customers, profit, info, attributed] = await Promise.all([metrics.paid(org, { ...p, groupBy: "campaignId" }), metrics.organic(org, p), metrics.compare(metrics.sales, org, p), metrics.customers(org, p), metrics.profitability(org, p), metrics.orgInfo(org), metrics.attributed(org, p)]);
   const [all] = await metrics.paid(org, p);
   const names = new Map((await Campaign.find({ organizationId: org, _id: { $in: camps.map((c) => c.key) } }).select("name").lean()).map((c) => [c._id, c.name]));

@@ -26,6 +26,8 @@ x-app-env: &app-env
 x-app: &app
   image: marketingflow-ai-v2-app
   restart: unless-stopped
+  init: true # cleans up after the headless browser, and lets docker/healthcheck.js end a stuck process
+  stop_grace_period: 40s # running jobs may finish
   env_file: .env
   extra_hosts: ["host.docker.internal:host-gateway"]
   networks: [core, ai, flow]
@@ -36,6 +38,7 @@ services:
     container_name: mf2-mongo
     restart: unless-stopped
     # A one-node replica set, because transactions (stock, payments) need one
+    stop_grace_period: 30s
     command: ["mongod", "--replSet", "rs0", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.5"]
     volumes: [mongo_data:/data/db]
     networks: [core]
@@ -51,6 +54,7 @@ services:
     container_name: mf2-redis
     restart: unless-stopped
     # noeviction: BullMQ needs it. The AI cache uses TTLs.
+    stop_grace_period: 30s
     command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
     volumes: [redis_data:/data]
     networks: [core, flow]
@@ -130,6 +134,7 @@ services:
     image: postgres:16-alpine
     container_name: mf2-n8n-postgres
     restart: unless-stopped
+    stop_grace_period: 30s
     environment: { POSTGRES_USER: n8n, POSTGRES_PASSWORD: "${N8N_DB_PASSWORD:-}", POSTGRES_DB: n8n }
     volumes: [n8n_pg_data:/var/lib/postgresql/data]
     networks: [flow]
@@ -140,6 +145,7 @@ services:
     image: &n8n-image n8nio/n8n:2.47.3
     container_name: mf2-n8n
     restart: unless-stopped
+    stop_grace_period: 45s # n8n itself waits up to 30 s for running executions
     environment: &n8n-env
       EXECUTIONS_MODE: queue
       OFFLOAD_MANUAL_EXECUTIONS_TO_WORKERS: "true"
@@ -161,7 +167,7 @@ services:
       N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
       N8N_SECURE_COOKIE: "false" # only reachable on this computer, see ports
     ports: ["127.0.0.1:5679:5678"]
-    volumes: &n8n-volumes [n8n_data:/home/node/.n8n]
+    volumes: [n8n_data:/home/node/.n8n]
     networks: [flow]
     depends_on:
       n8n-postgres: { condition: service_healthy }
@@ -173,9 +179,10 @@ services:
     image: *n8n-image
     container_name: mf2-n8n-worker
     restart: unless-stopped
+    stop_grace_period: 45s
     command: worker --concurrency=10
     environment: *n8n-env
-    volumes: *n8n-volumes
+    volumes: [n8n_worker_data:/home/node/.n8n] # its own: a shared crash journal looks like a crash of the other one
     networks: [flow]
     depends_on: { n8n: { condition: service_healthy } }
     healthcheck: *n8n-health
@@ -210,3 +217,4 @@ volumes:
   ollama_data:
   n8n_pg_data:
   n8n_data:
+  n8n_worker_data:

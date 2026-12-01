@@ -179,6 +179,38 @@ test("a post without an account is never shown as published", async () => {
   assert.match(row.lastError, /account/);
 });
 
+test("wrong input gets a clear 400, never a server error", async () => {
+  for (const u of ["/api/products?q=%00", "/api/customers?q=a%00b", "/api/inventory/suppliers?q=%00", "/api/audit?q=%00"]) await A.no(400, "GET", u);
+  for (const u of ["/api/admin/payments?q=%00", "/api/admin/invoices?q=%00", "/api/admin/receipts?q=%00"]) await admin.no(400, "GET", u);
+  await A.no(400, "POST", "/api/orders", { customerName: "a\0b" });
+  for (const ids of ["x", 5, { a: 1 }, [null]]) await A.no(400, "POST", "/api/content/posts/bulk", { ids, start: "x" });
+  for (const rows of ["x", 5, { a: 1 }]) { const r = await A.raw("POST", "/api/catalogue/price-lists", { name: `L${run}`, rows }); assert.ok(r.status === 200 || r.status === 400, `price list ${r.status}`); }
+  for (const b of [{}, { gateway: "bkash", from: "x", to: "y" }]) await A.no(400, "POST", "/api/payments/reconcile", b);
+  for (const rows of ["x", 5, null, [null, { ref: "A", amount: 10 }]]) await A.post("/api/payments/reconcile", { gateway: "bkash", from: "2026-01-01", to: "2026-01-02", rows });
+  for (const b of [{ from: "x", to: "y" }, { from: "2026-02-01", to: "2026-01-01" }]) await A.no(400, "POST", "/api/analytics/reports", b);
+  await A.no(400, "POST", "/api/inventory/requisitions", { lines: [{ qty: "x", cost: "x" }] });
+  for (const fields of [undefined, "x", [null]]) await admin.no(400, "PUT", "/api/admin/taxonomy/types/service/fields", { fields });
+  await admin.no(400, "PUT", "/api/admin/taxonomy/templates", { layer: "marketing" });
+});
+
+test("a Super Admin's workspace can't be suspended, by no address", async () => {
+  const demo = (await admin.get("/api/admin/customers")).rows.filter((c) => c.kind === "platform");
+  assert.ok(demo.length >= 1);
+  for (const c of demo) { await admin.no(400, "PUT", `/api/admin/customers/${c._id}`, { suspended: true }); await admin.no(400, "POST", `/api/admin/customers/${c._id}/suspend`, { reason: "a test" }); }
+});
+
+test("the stack stays on: restart policies, health checks, own n8n volumes, no leftover processes", () => {
+  const docker = (...x) => execFileSync("docker", x).toString().trim();
+  const names = ["mongo", "redis", "minio", "ollama", "web", "worker", ...(env.ORCHESTRATION_ENGINE === "n8n" ? ["n8n", "n8n-worker", "n8n-postgres"] : [])];
+  for (const n of names) {
+    const c = JSON.parse(docker("inspect", `mf2-${n}`))[0];
+    assert.equal(c.HostConfig.RestartPolicy.Name, "unless-stopped", n);
+    assert.equal(c.State.Health?.Status, "healthy", n);
+  }
+  for (const n of ["web", "worker"]) assert.equal(docker("inspect", `mf2-${n}`, "--format", "{{.HostConfig.Init}}"), "true", n);
+  if (env.ORCHESTRATION_ENGINE === "n8n") { const vol = (n) => docker("inspect", n, "--format", "{{range .Mounts}}{{.Name}}{{end}}"); assert.notEqual(vol("mf2-n8n"), vol("mf2-n8n-worker"), "a shared crash journal"); }
+});
+
 test("a new password doesn't replace the second step (last: it locks this login)", async () => {
   const s = await A.post("/api/auth/mfa/setup");
   await A.post("/api/auth/mfa/confirm", { code: totp(s.secret) });

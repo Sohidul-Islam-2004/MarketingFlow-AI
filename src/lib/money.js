@@ -3,7 +3,7 @@
 const toMinor = (v) => {
   if (v === "" || v == null) return 0;
   const n = Number(v);
-  if (!Number.isFinite(n)) throw new Error(`Not an amount: ${v}`);
+  if (!Number.isFinite(n)) throw Object.assign(new Error(`Not an amount: ${String(v).slice(0, 40)}`), { status: 400 });
   return Math.round(Number((n * 100).toPrecision(15)));
 };
 const fromMinor = (m) => m / 100;

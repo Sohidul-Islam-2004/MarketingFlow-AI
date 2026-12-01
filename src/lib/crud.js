@@ -15,6 +15,7 @@ function crud(router, path, Model, { fields, required = [], search = [], sort = 
     for (const [k, v] of Object.entries(data)) {
       const type = Model.schema.path(k);
       if (type?.instance === "Array" && !Array.isArray(v) && type.caster?.instance === "String") data[k] = String(v || "").split(/\r?\n|,/).map((x) => x.trim()).filter(Boolean);
+      else if (type?.instance === "Array" && v != null && !Array.isArray(v)) throw fail(400, `${k}: a list is needed`);
       if (v === "" && ["Date", "Number"].includes(type?.instance)) data[k] = type.instance === "Date" ? null : 0;
     }
     return data;

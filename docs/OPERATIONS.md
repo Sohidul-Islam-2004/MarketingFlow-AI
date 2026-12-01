@@ -42,6 +42,7 @@ Point-in-time: keep the oplog (`mongodump --oplog` nightly + oplog tailing) or u
 |---|---|
 | AI answers go to people, "No AI model is running" | `docker logs mf2-ollama`, `docker exec mf2-ollama ollama ps`; chats, orders and inventory keep working |
 | n8n down | Nothing is lost: steps run in the worker. After it is back nothing has to be done |
+| An older n8n (port 5678) holds a copy of the workflow with this stack's keys | It also sends timers (harmless: a workflow starts once per period) but hides it when this stack's own timers stop. Unpublish the copy there |
 | n8n up, workflow missing or inactive | `docker compose -p marketingflow-ai-v2 up n8n-init` installs and publishes it again |
 | n8n must go | `ORCHESTRATION_ENGINE=bullmq`, see N8N_LICENSING_AND_COMPLIANCE.md |
 | Automation → Problems grows | open the error, fix the cause, press Retry |

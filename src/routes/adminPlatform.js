@@ -29,6 +29,7 @@ router.post("/taxonomy/categories", handle(async (req, res) => { const name = St
 const changeOne = (model, fields, action) => handle(async (req, res) => {
   const set = pick(req.body, fields);
   if (set.name !== undefined) { set.name = String(set.name).trim().slice(0, 100); if (!set.name) throw fail(400, "Write a name"); }
+  if (set.categoryKeys !== undefined) set.categoryKeys = [].concat(set.categoryKeys || []).map(String);
   if (set.categoryKeys !== undefined && (!set.categoryKeys.length || (await M.BusinessCategory.countDocuments({ key: { $in: set.categoryKeys } })) !== set.categoryKeys.length)) throw fail(400, "Choose its categories");
   const before = await model.findOne({ key: req.params.key }).lean();
   if (!before) throw fail(404, "Not found");
@@ -68,10 +69,11 @@ router.get("/taxonomy/types/:key/fields", handle(async (req, res) => res.json(aw
 router.put("/taxonomy/types/:key/fields", handle(async (req, res) => {
   if (!(await M.BusinessType.exists({ key: req.params.key }))) throw fail(404, "Unknown type");
   const fields = [];
-  for (const [order, f] of (req.body.fields || []).entries()) {
-    const name = String(f.name || "").trim();
+  if (!Array.isArray(req.body.fields)) throw fail(400, "Send the list of fields");
+  for (const [order, f] of req.body.fields.entries()) {
+    const name = String(f?.name || "").trim();
     if (!name || !taxonomy.FIELD_TYPES.includes(f.type)) throw fail(400, `Field ${order + 1}: write a name and choose a type`);
-    if (["dropdown", "multiselect"].includes(f.type) && !(f.options || []).length) throw fail(400, `${name}: write the options`);
+    if (["dropdown", "multiselect"].includes(f.type) && !(Array.isArray(f.options) && f.options.length)) throw fail(400, `${name}: write the options`);
     if (f.variantAxis && !["dropdown", "multiselect"].includes(f.type)) throw fail(400, `${name}: a variant axis needs options`);
     fields.push({ ...pick(f, ["type", "required", "multiple", "validation", "defaultValue", "options", "variantAxis", "aiUsage", "filterable", "searchable", "orderBlocking"]), name, key: f.key || slug(name), order, businessTypeKey: req.params.key, active: f.active !== false, ...(f.variantAxis ? { multiple: true } : {}) });
   }
@@ -86,8 +88,11 @@ router.put("/taxonomy/types/:key/fields", handle(async (req, res) => {
 router.put("/taxonomy/templates", handle(async (req, res) => {
   const { layer, scope, data } = req.body;
   if (!["ai_workflow", "marketing", "integration"].includes(layer)) throw fail(400, "Unknown layer");
+  if (!scope || typeof scope !== "string" || !data || typeof data !== "object") throw fail(400, "Choose the scope and write the data");
   const old = await M.ConfigTemplate.findOne({ layer, scope }).lean();
-  res.json(await M.ConfigTemplate.findOneAndUpdate({ layer, scope }, { data, version: (old?.version || 0) + 1 }, { upsert: true, new: true })); // shops keep their own copies
+  const t = await M.ConfigTemplate.findOneAndUpdate({ layer, scope }, { data, version: (old?.version || 0) + 1 }, { upsert: true, new: true }); // shops keep their own copies
+  await log(req, "taxonomy.template", { summary: `${layer} ${scope} v${t.version}`, before: old?.data, after: data });
+  res.json(t);
 }));
 
 /* ---------- AI ---------- */
@@ -127,18 +132,19 @@ router.post("/ai/prompts", handle(async (req, res) => {
   await log(req, "ai.prompt", { summary: `${task} ${language} v${p.version}` });
   res.json(p);
 }));
-router.post("/ai/prompts/:id/use", handle(async (req, res) => { const p = await M.PromptTemplate.findById(req.params.id); if (!p) throw fail(404, "Not found"); await M.PromptTemplate.updateMany({ task: p.task, language: p.language }, { active: false }); p.active = true; await p.save(); gateway.forgetPrompts(); res.json(p); }));
+router.post("/ai/prompts/:id/use", handle(async (req, res) => { const p = await M.PromptTemplate.findById(req.params.id); if (!p) throw fail(404, "Not found"); await M.PromptTemplate.updateMany({ task: p.task, language: p.language }, { active: false }); p.active = true; await p.save(); gateway.forgetPrompts(); await log(req, "ai.prompt", { summary: `${p.task} ${p.language} v${p.version} in use` }); res.json(p); }));
 
 // ----- paid lock: MFA, reason, scope, cap, end date (AI-LOCK-02) -----
 router.put("/ai/paid/provider", handle(async (req, res) => { await requireFreshMfa(req); const p = await paid.saveProvider(req.body); await log(req, "ai.paid_provider", { summary: `${p.key} ${p.enabled ? "on" : "off"}` }); res.json({ key: p.key, enabled: p.enabled }); }));
 router.post("/ai/paid/authorise", handle(async (req, res) => {
   await requireFreshMfa(req);
-  const b = req.body, expiresAt = new Date(b.expiresAt);
+  const b = { ...req.body }, expiresAt = new Date(b.expiresAt);
+  for (const k of ["tasks", "orgs", "plans"]) b[k] = [].concat(b[k] || []).map(String);
   if (String(b.reason || "").trim().length < 10) throw fail(400, "Write the reason (at least 10 letters)");
   if (!(Number(b.monthlyCap) > 0)) throw fail(400, "Write a monthly cap");
   if (isNaN(expiresAt) || expiresAt <= new Date() || expiresAt > new Date(Date.now() + 366 * 86400e3)) throw fail(400, "Choose an end date within a year");
-  if (![...(b.tasks || []), ...(b.orgs || []), ...(b.plans || [])].length) throw fail(400, "Choose the scope: tasks, workspaces or plans");
-  if ((b.tasks || []).some((t) => !TASKS[t])) throw fail(400, "Unknown task");
+  if (![...b.tasks, ...b.orgs, ...b.plans].length) throw fail(400, "Choose the scope: tasks, workspaces or plans");
+  if (b.tasks.some((t) => !TASKS[t])) throw fail(400, "Unknown task");
   if (!(await M.AiProvider.exists({ key: b.providerKey, paid: true, enabled: true }))) throw fail(400, "Set up the provider first");
   const a = await M.PaidApiAuthorisation.create({ ...pick(b, ["providerKey", "reason", "tasks", "orgs", "plans", "monthlyCap"]), expiresAt, createdBy: req.user.id });
   await log(req, "ai.paid_enabled", { entityId: a._id, summary: `${a.providerKey} cap ${a.monthlyCap} until ${expiresAt.toISOString().slice(0, 10)}: ${a.reason}`, after: pick(b, ["tasks", "orgs", "plans"]) });

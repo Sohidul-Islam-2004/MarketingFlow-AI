@@ -25,7 +25,9 @@ The first start downloads the AI models (about 5 GB, container `mf2-ollama-model
 | mf2-ollama | self-hosted AI models | private (AI network) |
 | mf2-n8n, mf2-n8n-worker, mf2-n8n-postgres | workflows in queue mode (only with `ORCHESTRATION_ENGINE=n8n`) | http://localhost:5679 (this computer only) |
 
-The stack uses its own ports, so the older `marketingflow-ai` stack can run next to it.
+The stack uses its own ports, so the older `marketingflow-ai` stack can run next to it. Its n8n is at 5678: **this** stack's n8n is at 5679.
+
+Every service has `restart: unless-stopped` and a health check, so it comes back after a crash and whenever Docker starts. For a restart of the computer, Docker itself has to start: Docker Desktop → Settings → General → *Start Docker Desktop when you sign in*. `mf2-web` and `mf2-worker` are also ended and started again when they hang (`docker/healthcheck.js`).
 
 ### Workflows: BullMQ or n8n
 
