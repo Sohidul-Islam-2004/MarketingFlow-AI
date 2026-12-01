@@ -24,6 +24,7 @@ jobs:
       - run: timeout 180 sh -c 'until curl -fs http://localhost:3100/api/ready; do sleep 3; done'
       - run: node --test --test-name-pattern="isolation|roles|webhooks|concurrent|idempotent|governance|agency|refund|fulfilment|onboarding|catalogue|VAT" tests/e2e.test.js # no model in CI
       - run: npm run test:admin
+      - run: npm run test:isolation # every write address with the ids of another shop
       - run: npm run test:meta # every call to Meta, against a fake Graph API; messages and catalogue of two shops
       - run: node --test --test-concurrency=1 --test-name-pattern="branch rights|rights:|exports are|private files|two-step|approvals have|returns: the condition|calendar:|several pictures|a parcel is cancelled" tests/regression.test.js
       - run: node --test --test-concurrency=1 --test-name-pattern="reads|bulk scheduling|webhook burst|60 orders" tests/load.test.js

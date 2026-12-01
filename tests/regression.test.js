@@ -46,6 +46,7 @@ test("broken cookies, broken values and database operators are answered, not cra
   await A.no(400, "POST", "/api/billing/plan", { plan: { $ne: "x" } });
   await A.no(400, "POST", "/api/crm/follow-ups", { customerId: "x", dueAt: "not a date" });
   await A.get("/api/approvals?status[$ne]=x");
+  for (const u of ["/api/orders?from=x", "/api/orders?to=2026-13-45", "/api/orders/export.csv?from=x&to=x"]) await A.no(400, "GET", u);
   assert.equal((await client().raw("POST", "/api/meta/data-deletion", "signed_request=abc.def")).status, 400);
   assert.equal((await client().raw("GET", "/api/health")).status, 200, "the server is still there");
 });

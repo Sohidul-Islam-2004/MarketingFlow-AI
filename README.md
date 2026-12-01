@@ -87,6 +87,7 @@ npm run test:n8n      # live, ORCHESTRATION_ENGINE=n8n: queue mode, HMAC, all 36
 npm run test:bullmq   # live, ORCHESTRATION_ENGINE=bullmq: all 36 workflows without n8n, killed worker
 npm run test:resilience   # live: stops the AI server for a moment; cache isolation, model switching, no credits for failures
 npm run test:regression   # live: bugs that were found and fixed, rights, screens' APIs, backups, metrics, two-step rule
+npm run test:isolation   # live: every write address, called by another shop with the ids of the first
 npm run test:meta     # in the worker container: ads, audiences, pixels, split tests, Instagram, mentions, catalogue against a fake Graph API
 npm run test:llamacpp # the llama.cpp adapter against a real llama.cpp server (CPU, 0.5B model, 400 MB the first time)
 npm run test:load     # live: 600 reads, bulk scheduling, webhook burst, orders for the last units, AI at the same time (LOAD_FACTOR=2 …)

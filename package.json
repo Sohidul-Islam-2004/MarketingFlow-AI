@@ -16,6 +16,7 @@
     "test:admin": "node --test --test-concurrency=1 tests/admin.test.js",
     "test:regression": "node --test --test-concurrency=1 tests/regression.test.js",
     "test:resilience": "node --test tests/resilience.test.js",
+    "test:isolation": "node --test --test-concurrency=1 tests/isolation.test.js",
     "test:meta": "docker exec mf2-worker node --test --test-concurrency=1 tests/meta.test.js",
     "test:llamacpp": "node --test --test-concurrency=1 tests/llamacpp.test.js",
     "test:load": "node --test --test-concurrency=1 tests/load.test.js",

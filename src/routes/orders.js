@@ -13,6 +13,7 @@ function listQuery(org, q, tz) {
   if (q.status) f.status = { $in: String(q.status).split(",") };
   if (q.source) f.source = q.source;
   if (q.from || q.to) {
+    for (const d of [q.from, q.to]) if (d && Number.isNaN(+time.midnight(d, tz))) throw fail(400, "A date looks like 2026-12-31");
     f.createdAt = {};
     if (q.from) f.createdAt.$gte = time.midnight(q.from, tz);
     if (q.to) f.createdAt.$lt = time.midnight(time.addDays(q.to, 1), tz);

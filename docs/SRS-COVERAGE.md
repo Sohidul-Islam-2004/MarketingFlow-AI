@@ -33,7 +33,7 @@
 | Requirement | Status | Where / note |
 |---|---|---|
 | FR-ROLE-01, 02 | Done, tested | `platform/permissions.js`: policy table (deny by default), asset and branch limits, custom roles |
-| FR-TEN-01 … 04 | Done, tested | Context, query plugin, e2e test over every read address; agency clients |
+| FR-TEN-01 … 04 | Done, tested | Context, query plugin, e2e test over every read address, `tests/isolation.test.js` over every write address with the ids of another shop; agency clients |
 | NFR-SCALE-01 … 03 | Done | web and worker apart, queues, fair share per shop, limits per shop on outside calls (`lib/outbound.js`). Load test `npm run test:load` on one computer; not on production hardware |
 | NFR-SCALE-04 | Done, tested | Daily backups (`mf2-backup`), weekly restore into a scratch database, restore script, alert. On one machine: copy them away. A drill on a second machine is yours to do |
 | NFR-SCALE-05 | Done | organizationId leads the indexes |
@@ -63,7 +63,7 @@
 | FR-COM-RET, RSK, CRM | Done, tested | No signals are shared between shops |
 | FR-SHR-01 | Done, tested | Reserve, commit, release |
 | FR-SHR-02 | Done; email needs SMTP | |
-| AI-GW-01 … 07 | Done, tested | Ollama in use; vLLM and llama.cpp adapters are tested against servers that answer like they do, see BENCHMARK.md |
+| AI-GW-01 … 07 | Done, tested | Ollama in use; llama.cpp was run against a real server (`npm run test:llamacpp`), vLLM only against a server that answers like it |
 | AI-MOD, AI-INF | Done for development | Licences in the registry. Production GPU to be chosen |
 | AI-CACHE-01 … 03 | Done, tested | AI-CACHE-04 (semantic) is "later" in the SRS |
 | AI-LOCK-01 … 05 | Done, tested | CI check `npm run check:paid-ai` |

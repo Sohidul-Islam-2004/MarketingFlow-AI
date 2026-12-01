@@ -4,6 +4,7 @@ const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("fs");
 const path = require("path");
+const { cleanup } = require("./cleanup");
 const BASE = process.env.BASE_URL || "http://localhost:3100";
 const env = Object.fromEntries((fs.existsSync(path.join(__dirname, "..", ".env")) ? fs.readFileSync(path.join(__dirname, "..", ".env"), "utf8") : "").split(/\r?\n/).filter((l) => /^\w+=/.test(l)).map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
 const run = Date.now().toString(36), DAY = 86400e3;
@@ -37,6 +38,8 @@ before(async () => {
 after(async () => { for (const [org, name] of S.made) await admin.raw("DELETE", `/api/admin/customers/${org}`, { confirmName: name }); if (S.plan) await admin.raw("DELETE", `/api/admin/plans/${S.plan}`); });
 
 const one = async (id) => (await admin.get(`/api/admin/customers/${id}`)).customer;
+
+after(() => cleanup(run));
 
 test("only Super Admins: every admin address refuses shops and strangers, and answers the admin", async () => {
   const spec = await admin.get("/api/openapi.json");
