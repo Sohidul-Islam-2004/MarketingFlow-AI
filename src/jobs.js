@@ -1,6 +1,6 @@
 // Timers and queue handlers (SRS 4.2, WF-04). With Redis the timers are BullMQ schedules, so several workers share them;
 // without Redis they run in this process. Turn off with JOBS=off in .env.
-const { Conversation, AiUsageRecord } = require("./models");
+const { Conversation } = require("./models");
 const queue = require("./platform/queue");
 const { runSystem } = require("./lib/tenant");
 const { tick } = require("./routes/internal");
@@ -18,12 +18,6 @@ require("./ai/benchmark");
 // Chats with no activity for 3 days are closed (a new message opens them again)
 const closeOldChats = () => Conversation.updateMany({ status: "open", updatedAt: { $lt: new Date(Date.now() - 72 * 3600e3) } }, { status: "closed" }, { timestamps: false });
 
-// Paid AI expense, or a shop far over its fair use: tell the platform (AI-COST-04)
-async function aiCostAlerts() {
-  const month = new Date().toISOString().slice(0, 7);
-  const [paid] = await AiUsageRecord.aggregate([{ $match: { month } }, { $group: { _id: null, cost: { $sum: "$actualCost" } } }]);
-  if (paid?.cost > 0) console.warn(`💸 Paid AI expense this month: ${paid.cost.toFixed(2)}`);
-}
 
 // name: [queue, every (ms), function]
 const TIMERS = {
@@ -48,7 +42,7 @@ const TIMERS = {
   "recover runs": ["automation", 600e3, () => require("./platform/events").recoverRuns()],
   "subscriptions": ["commerce", 3600e3, () => require("./ai/credits").renewDue()],
   "retention": ["reports", 86400e3, () => require("./services/governance").retention()],
-  "ai cost": ["reports", 3600e3, aiCostAlerts],
+  "ai cost": ["reports", 3600e3, () => require("./services/platformAlerts").run()], // subscriptions, payments, Pages and AI cost (AI-COST-04)
 };
 
 // Without n8n (ORCHESTRATION_ENGINE=bullmq), or when n8n's timers don't come (stopped, not set up, stuck), ours start the

@@ -31,17 +31,22 @@ const MENU_ALL = [
 const MODULES = {
   approvals: ["platform", "approvals"], knowledge: ["platform", "knowledge"], support: ["platform", "support"], catalogue: ["platform", "catalogue"], automation: ["platform", "automation"], team: ["platform", "team"], agency: ["platform", "agency"], billing: ["platform", "billing"], audit: ["platform", "audit"], onboarding: ["platform", "onboarding"], policies: ["platform", "policies"], security: ["platform", "security"], health: ["platform", "health"],
   stock: ["operations", "stock"], fulfilment: ["operations", "fulfilment"], returns: ["operations", "returns"], payments: ["operations", "payments"], risk: ["operations", "risk"],
-  "admin-types": ["adminPlatform", "taxonomy"], "admin-ai": ["adminPlatform", "ai"], "admin-platform": ["adminPlatform", "platform"],
+  admin: ["admin", "dashboard"], "admin-customers": ["admin", "customers"], "admin-customer": ["admin", "customer"], "admin-subscriptions": ["admin", "subscriptions"], "admin-payments": ["admin", "payments"], "admin-invoices": ["admin", "invoices"], "admin-more": ["admin", "more"],
+  "admin-plans": ["adminPlatform", "plans"], "admin-pages": ["adminPlatform", "pages"], "admin-usage": ["adminPlatform", "usage"], "admin-alerts": ["adminPlatform", "alerts"], "admin-audit": ["adminPlatform", "audit"], "admin-settings": ["adminPlatform", "settings"],
 };
 let MENU = MENU_ALL;
-const ADMIN_MENU = [["admin-customers", "Shops", [["admin-customers", "Shops"]]], ["admin-pages", "All Pages", [["admin-pages", "All Pages"]]], ["admin-types", "Business types", [["admin-types", "Business types"]]], ["admin-ai", "AI", [["admin-ai", "AI"]]], ["admin-platform", "Platform", [["admin-platform", "Platform"]]]]; // SUPER_ADMIN_EMAILS only
+// The Super Admin portal has its own side menu (SUPER_ADMIN_EMAILS only; the server checks every call)
+const ADMIN_MENU = [["admin", "Dashboard", "overview"], ["admin-customers", "Customers", "admin-customers"], ["admin-subscriptions", "Subscriptions", "calendar"], ["admin-plans", "Plans & pricing", "tag"], ["admin-pages", "Pages", "accounts"], ["admin-usage", "AI usage", "sparkle"], ["admin-payments", "Payments", "card"], ["admin-invoices", "Invoices & receipts", "receipt"], ["admin-alerts", "Alerts", "bell"], ["admin-audit", "Audit logs", "orders"], ["admin-settings", "System settings", "settings"]];
+const ADMIN_PAGES = [...ADMIN_MENU.map(([id]) => id), "admin-customer", "admin-more"];
+const OLD_ADMIN = { "admin-types": "admin-settings?tab=types", "admin-ai": "admin-usage", "admin-platform": "admin-settings" }; // addresses of the older version
+const isAdminPage = (page) => SHOW_ADMIN && ADMIN_PAGES.includes(page);
+const adminItem = (page) => ADMIN_MENU.find(([id]) => id === (page === "admin-customer" ? "admin-customers" : page));
 const allowed = (p) => !p || (session.me?.perms || []).some((g) => g === "*" || g === p || g === `${p.split(".")[0]}.*`);
 let SHOW_ADMIN = false;
-const allMenu = () => (SHOW_ADMIN ? [...MENU, ...ADMIN_MENU] : MENU);
-const sectionOf = (page) => allMenu().find(([, , pages]) => pages.some(([id]) => id === page)) || MENU[0];
-const pageIds = () => allMenu().flatMap(([, , pages]) => pages.map(([id]) => id));
+const sectionOf = (page) => MENU.find(([, , pages]) => pages.some(([id]) => id === page)) || MENU[0];
+const pageIds = () => [...MENU.flatMap(([, , pages]) => pages.map(([id]) => id)), ...(SHOW_ADMIN ? ADMIN_PAGES : [])];
 const labelOf = (page) => { const s = sectionOf(page); return s[2].length > 1 ? s[1] : s[2].find(([id]) => id === page)?.[1] || s[1]; };
-const MENU_ICON = { setup: "settings", operations: "box", analytics: "overview", platform: "user", "admin-types": "tag", "admin-ai": "sparkle", "admin-platform": "settings" };
+const MENU_ICON = { setup: "settings", operations: "box", analytics: "overview", platform: "user" };
 
 /* ---------- phone version ---------- */
 const phoneMq = matchMedia("(max-width: 800px)");
@@ -52,10 +57,11 @@ const PHONE_TABS = [["overview", "Home", "overview"], ["inbox", "Chats", "chats"
 // Pages that have their own phone screen (js/mobile/<file>.js); the rest use the computer page
 const PHONE_SCREENS = { overview: "home", orders: "orders", inventory: "products", more: "more" };
 // Which bottom tab is lit for a page (Comments belongs to Chats, setup pages to More)
-const phoneTabOf = (page) => (["inbox", "comments"].includes(page) ? "inbox" : PHONE_TABS.some(([id]) => id === page) ? page : "more");
+const ADMIN_TABS = [["admin", "Dashboard", "overview"], ["admin-customers", "Customers", "admin-customers"], ["admin-payments", "Payments", "card"], ["admin-alerts", "Alerts", "bell"], ["admin-more", "More", "more"]];
+const phoneTabOf = (page) => isAdminPage(page) ? (page === "admin-customer" ? "admin-customers" : ADMIN_TABS.some(([id]) => id === page) ? page : "admin-more") : (["inbox", "comments"].includes(page) ? "inbox" : PHONE_TABS.some(([id]) => id === page) ? page : "more");
 
 // Who is logged in (pages can read session.me)
-export const session = { me: null };
+export const session = { me: null, adminMenu: ADMIN_MENU };
 
 /* ---------- login / sign up ---------- */
 let loginOptions = null; // { signup: can people create accounts?, support: who to contact }
@@ -173,7 +179,9 @@ function showBlocked(me) {
     <h2 style="margin:0 0 6px">${ended ? "Your plan has ended" : "Your account is paused"}</h2>
     <p class="muted">${ended ? `It ended on ${esc(new Date(me.expiresAt).toLocaleDateString("en-GB"))}.` : "Your account was suspended."} The AI is not answering your customers right now. Your data is safe.</p>
     <p>Contact MarketingFlow${me.support ? `: <b>${esc(me.support)}</b>` : ""} to continue.</p>
+    ${ended ? `<div id="payBox"></div>` : ""}
     <button class="btn light full mt" id="blockedLogout">Log out</button></div>`;
+  if (ended) import("./pages/platform.js").then((m) => m.payForm($("#payBox"))).catch(() => {});
   $("#blockedLogout").onclick = async () => { await post("/api/auth/logout"); location.reload(); };
 }
 
@@ -182,17 +190,29 @@ function showBlocked(me) {
 const sectionCount = (pages, counts) => pages.reduce((n, [id]) => n + (counts[id] || 0), 0);
 
 function drawMenu(page, counts = {}) {
+  const admin = isAdminPage(page);
+  document.body.classList.toggle("admin-mode", admin);
+  if ($("#toWorkspace")) { $("#toAdmin").hidden = !SHOW_ADMIN || admin; $("#toWorkspace").hidden = !admin; }
+  if (session.me) $("#meBusiness").textContent = admin ? session.me.user.email : session.me.business;
+  if (admin) return drawAdminMenu(page, counts);
   const active = sectionOf(page)[0];
   const item = ([id, label, pages]) => {
     const n = sectionCount(pages, counts);
     return `<a class="nav ${id === active ? "active" : ""}" href="#${pages[0][0]}">${icon(MENU_ICON[id] || id)}<span>${esc(t(label))}</span>${n ? `<span class="count">${n}</span>` : ""}</a>`;
   };
-  $("#nav").innerHTML = MENU.map(item).join("") + (SHOW_ADMIN ? `<div class="nav-group">SUPER ADMIN</div>${ADMIN_MENU.map(item).join("")}` : "");
+  $("#nav").innerHTML = MENU.map(item).join("");
   if (!$("#tabbar")) return;
   const lit = phoneTabOf(page);
   const badge = { inbox: (counts.inbox || 0) + (counts.comments || 0), orders: counts.orders || 0 };
   $("#tabbar").innerHTML = PHONE_TABS.map(([id, label, ic]) =>
     `<a href="#${id}" class="${id === lit ? "on" : ""}"><i>${icon(ic)}${badge[id] ? `<b>${badge[id]}</b>` : ""}</i><span>${label}</span></a>`).join("");
+}
+
+function drawAdminMenu(page, counts) {
+  const on = adminItem(page)?.[0];
+  $("#nav").innerHTML = `<div class="nav-group">${esc(t("Super admin"))}</div>` + ADMIN_MENU.map(([id, label, ic]) => `<a class="nav ${id === on ? "active" : ""}" href="#${id}">${icon(ic)}<span>${esc(t(label))}</span>${counts[id] ? `<span class="count">${counts[id]}</span>` : ""}</a>`).join("");
+  const lit = phoneTabOf(page);
+  if ($("#tabbar")) $("#tabbar").innerHTML = ADMIN_TABS.map(([id, label, ic]) => `<a href="#${id}" class="${id === lit ? "on" : ""}"><i>${icon(ic)}${counts[id] ? `<b>${counts[id]}</b>` : ""}</i><span>${esc(t(label))}</span></a>`).join("");
 }
 
 // Red counters in the menu (chats that need a person, comments to answer, orders on hold)
@@ -201,7 +221,8 @@ async function refreshCounts() {
   try {
     const o = await get("/api/overview?period=today");
     const waitingApprovals = await get("/api/approvals").then((a) => a.filter((x) => x.mine).length, () => 0);
-    menuCounts = { approvals: waitingApprovals, inbox: o.todo.needsHuman, comments: o.todo.newComments, orders: o.todo.toCall || 0 };
+    const admin = isAdminPage(currentPage()) ? await get("/api/admin/counts").catch(() => ({})) : {};
+    menuCounts = { "admin-alerts": admin.alerts ?? menuCounts["admin-alerts"] ?? 0, "admin-payments": admin.pending ?? menuCounts["admin-payments"] ?? 0, approvals: waitingApprovals, inbox: o.todo.needsHuman, comments: o.todo.newComments, orders: o.todo.toCall || 0 };
     drawMenu(currentPage(), menuCounts);
     // the same total on the phone top bar and in the browser tab
     const waiting = o.todo.needsHuman + o.todo.newComments;
@@ -229,6 +250,8 @@ async function showNotifications() {
 // "#orders?status=pending" -> { page: "orders", params: { status: "pending" } }
 function currentPage() {
   const page = location.hash.slice(1).split("?")[0];
+  if (SHOW_ADMIN && OLD_ADMIN[page]) { history.replaceState(null, "", `#${OLD_ADMIN[page]}`); return OLD_ADMIN[page].split("?")[0]; }
+  if (page === "admin-more" && !isPhone()) return "admin";
   if (page === "setup") return pageIds().includes("accounts") ? "accounts" : "overview";
   if (page === "more") return isPhone() ? "more" : "overview";
   if (page === "calendar" && isPhone()) return "content"; // the month grid needs a big screen
@@ -266,6 +289,13 @@ async function showPage() {
 // Phone top bar: the screen's name, and a back arrow on pages opened from "More"
 function phoneTopBar(page) {
   if (!$("#topTitle")) return;
+  if (isAdminPage(page)) {
+    $("#topTitle").textContent = page === "admin-more" ? t("More") : page === "admin-customer" ? t("Customer") : t(adminItem(page)?.[1] || "");
+    const inner = page === "admin-customer" || (phoneTabOf(page) === "admin-more" && page !== "admin-more"), b = $("#topBack");
+    document.body.classList.toggle("sub-page", inner);
+    if (b) { b.hidden = !inner; b.innerHTML = icon("back"); b.onclick = () => (location.hash = page === "admin-customer" ? "admin-customers" : "admin-more"); }
+    return;
+  }
   const sub = phoneTabOf(page) === "more" && page !== "more";
   const pageName = sectionOf(page)[2].find(([id]) => id === page)?.[1];
   $("#topTitle").textContent = page === "overview" ? session.me?.business || "Home" : page === "more" ? "More" : pageName || labelOf(page);
@@ -277,6 +307,7 @@ function phoneTopBar(page) {
 // Tabs at the top of pages that share one menu item, e.g. Inbox: Chats | Comments
 // (on a phone only Chats | Comments: the other pages are opened from "More")
 function subTabs(page) {
+  if (isAdminPage(page)) return null;
   let pages = sectionOf(page)[2];
   if (isPhone()) pages = sectionOf(page)[0] === "inbox" ? pages : [];
   if (pages.length < 2) return null;
@@ -286,7 +317,8 @@ function subTabs(page) {
   return nav;
 }
 
-window.addEventListener("hashchange", showPage);
+let wasAdmin = false;
+window.addEventListener("hashchange", () => { showPage(); const now = isAdminPage(currentPage()); if (now !== wasAdmin) { wasAdmin = now; refreshCounts(); } });
 
 /* ---------- start ---------- */
 (async () => {
@@ -306,6 +338,8 @@ window.addEventListener("hashchange", showPage);
   if (me.user.avatar) $("#meAvatar").innerHTML = `<img src="${esc(me.user.avatar)}" alt="">`; else $("#meAvatar").textContent = me.user.name[0].toUpperCase();
   $("#meName").textContent = me.user.name;
   $("#meBusiness").textContent = me.business;
+  if ($("#toAdmin")) $("#toAdmin").innerHTML = `${icon("fraud")}<span>${esc(t("Super admin"))}</span>`;
+  if ($("#toWorkspace")) $("#toWorkspace").textContent = t("My workspace");
   $("#logout").innerHTML = icon("logout");
   $("#logout").onclick = async () => { await post("/api/auth/logout"); location.reload(); };
   // The phone top bar (#topBell, #topLogo) is in the new index.html. If an old index.html is still on the

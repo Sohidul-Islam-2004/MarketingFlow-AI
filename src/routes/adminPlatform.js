@@ -1,4 +1,5 @@
-// Super Admin: business types and field templates, plans, AI models / prompts / costs / paid lock / benchmark, health.
+// Super Admin: business types and field templates, AI models / prompts / costs / paid lock / benchmark, health, workflows.
+// Money and customers are in adminBilling.js.
 // Mounted at /api/admin after requireAdmin (works across shops). Every change is in the audit log.
 const router = require("express").Router();
 const M = require("../models");
@@ -11,7 +12,7 @@ const taxonomy = require("../services/taxonomy");
 const { slug } = require("../data/taxonomy");
 const registry = require("../ai/registry");
 const gateway = require("../ai/gateway");
-const credits = require("../ai/credits");
+const { aiAlerts } = require("../services/platformAlerts");
 const paid = require("../ai/paidProvider");
 const benchmark = require("../ai/benchmark");
 const { TASKS } = require("../ai/tasks");
@@ -19,17 +20,23 @@ const queue = require("../platform/queue");
 const storage = require("../platform/storage");
 const { N8N, AI, ORCHESTRATION_ENGINE } = require("../config");
 
-// Rows of several workspaces with the workspace's name
-async function named(rows) {
-  const orgs = await M.Organization.find({ _id: { $in: [...new Set(rows.map((r) => r.organizationId))] } }).select("name").lean();
-  return rows.map((r) => ({ ...r, workspace: orgs.find((o) => o._id === r.organizationId)?.name || (r.organizationId === "platform" ? "Platform" : "(deleted workspace)") }));
-}
 const log = (req, action, o = {}) => audit("platform", action, { actor: req.user, ip: req.ip, ...o });
 
 /* ---------- taxonomy ---------- */
-router.get("/taxonomy", handle(async (req, res) => res.json({ categories: await M.BusinessCategory.find().sort({ order: 1 }).lean(), subcategories: await M.BusinessSubcategory.find().sort({ name: 1 }).lean(), types: await M.BusinessType.find().sort({ name: 1 }).lean(), templates: await M.ConfigTemplate.find().lean(), fieldTypes: taxonomy.FIELD_TYPES })));
+router.get("/taxonomy", handle(async (req, res) => res.json({ categories: await M.BusinessCategory.find().sort({ order: 1 }).lean(), subcategories: await M.BusinessSubcategory.find().sort({ name: 1 }).lean(), types: await M.BusinessType.find().sort({ name: 1 }).lean(), templates: await M.ConfigTemplate.find().lean(), models: await M.BusinessModel.find().sort({ order: 1 }).lean(), fieldTypes: taxonomy.FIELD_TYPES })));
 router.post("/taxonomy/categories", handle(async (req, res) => { const name = String(req.body.name || "").trim(); if (!name) throw fail(400, "Write a name"); await log(req, "taxonomy.category", { summary: name }); res.json(await M.BusinessCategory.create({ key: slug(name), name, order: (await M.BusinessCategory.countDocuments()) + 1 })); }));
-router.put("/taxonomy/categories/:key", handle(async (req, res) => res.json(await M.BusinessCategory.findOneAndUpdate({ key: req.params.key }, pick(req.body, ["name", "order", "active"]), { new: true }))));
+// the name must stay a name; what shops already chose keeps its key
+const changeOne = (model, fields, action) => handle(async (req, res) => {
+  const set = pick(req.body, fields);
+  if (set.name !== undefined) { set.name = String(set.name).trim().slice(0, 100); if (!set.name) throw fail(400, "Write a name"); }
+  if (set.categoryKeys !== undefined && (!set.categoryKeys.length || (await M.BusinessCategory.countDocuments({ key: { $in: set.categoryKeys } })) !== set.categoryKeys.length)) throw fail(400, "Choose its categories");
+  const before = await model.findOne({ key: req.params.key }).lean();
+  if (!before) throw fail(404, "Not found");
+  const r = await model.findOneAndUpdate({ key: req.params.key }, set, { new: true });
+  await log(req, action, { entityId: req.params.key, summary: before.name, before: pick(before, Object.keys(set)), after: set });
+  res.json(r);
+});
+router.put("/taxonomy/categories/:key", changeOne(M.BusinessCategory, ["name", "order", "active"], "taxonomy.category"));
 // A subcategory is stored once and can be in several categories
 router.post("/taxonomy/subcategories", handle(async (req, res) => {
   const name = String(req.body.name || "").trim(), cats = [].concat(req.body.categoryKeys || []);
@@ -37,7 +44,25 @@ router.post("/taxonomy/subcategories", handle(async (req, res) => {
   await log(req, "taxonomy.subcategory", { summary: name });
   res.json(await M.BusinessSubcategory.findOneAndUpdate({ key: slug(name) }, { $set: { name, businessTypeKey: req.body.businessTypeKey || "service" }, $addToSet: { categoryKeys: { $each: cats } } }, { upsert: true, new: true }));
 }));
-router.put("/taxonomy/subcategories/:key", handle(async (req, res) => res.json(await M.BusinessSubcategory.findOneAndUpdate({ key: req.params.key }, pick(req.body, ["name", "categoryKeys", "businessTypeKey", "active"]), { new: true }))));
+router.put("/taxonomy/subcategories/:key", changeOne(M.BusinessSubcategory, ["name", "categoryKeys", "businessTypeKey", "active"], "taxonomy.subcategory"));
+router.put("/taxonomy/types/:key", changeOne(M.BusinessType, ["name", "kind", "active"], "taxonomy.type"));
+// Business models (B2C, B2B, …) are data too (FR-ONB-05)
+router.post("/taxonomy/models", handle(async (req, res) => {
+  const name = String(req.body.name || "").trim().slice(0, 60);
+  if (!name) throw fail(400, "Write a name");
+  if (await M.BusinessModel.exists({ key: slug(name) })) throw fail(409, "This business model already exists");
+  await log(req, "taxonomy.model", { summary: name });
+  res.json(await M.BusinessModel.create({ key: slug(name), name, order: (await M.BusinessModel.countDocuments()) + 1 }));
+}));
+router.put("/taxonomy/models/:key", changeOne(M.BusinessModel, ["order", "active"], "taxonomy.model")); // the name is what shops saved
+router.delete("/taxonomy/models/:key", handle(async (req, res) => {
+  const m = await M.BusinessModel.findOne({ key: req.params.key }).lean();
+  if (!m) throw fail(404, "Not found");
+  if (await M.TenantConfiguration.exists({ businessModels: m.name })) throw fail(409, "Shops use this business model: switch it off instead");
+  await M.BusinessModel.deleteOne({ key: m.key });
+  await log(req, "taxonomy.model", { entityId: m.key, summary: `deleted: ${m.name}` });
+  res.json({ ok: true });
+}));
 router.post("/taxonomy/types", handle(async (req, res) => { const name = String(req.body.name || "").trim(); if (!name) throw fail(400, "Write a name"); await log(req, "taxonomy.type", { summary: name }); res.json(await M.BusinessType.create({ key: slug(name), name, kind: req.body.kind === "service" ? "service" : "product" })); }));
 router.get("/taxonomy/types/:key/fields", handle(async (req, res) => res.json(await M.ProductFieldTemplate.find({ businessTypeKey: req.params.key }).sort({ order: 1 }).lean())));
 router.put("/taxonomy/types/:key/fields", handle(async (req, res) => {
@@ -64,23 +89,6 @@ router.put("/taxonomy/templates", handle(async (req, res) => {
   const old = await M.ConfigTemplate.findOne({ layer, scope }).lean();
   res.json(await M.ConfigTemplate.findOneAndUpdate({ layer, scope }, { data, version: (old?.version || 0) + 1 }, { upsert: true, new: true })); // shops keep their own copies
 }));
-
-/* ---------- plans, billing, credits ---------- */
-router.get("/plans", handle(async (req, res) => res.json(await M.Plan.find().sort({ price: 1 }).lean())));
-router.put("/plans/:key", handle(async (req, res) => { await log(req, "plan.changed", { summary: req.params.key, after: req.body }); res.json(await M.Plan.findOneAndUpdate({ key: req.params.key }, { ...pick(req.body, ["name", "price", "limits", "features", "active"]), key: req.params.key }, { upsert: true, new: true })); }));
-router.get("/invoices", handle(async (req, res) => res.json(await named(await M.SubscriptionInvoice.find().sort({ createdAt: -1 }).limit(200).lean()))));
-router.post("/invoices/:id/paid", handle(async (req, res) => {
-  const i = await M.SubscriptionInvoice.findOneAndUpdate({ _id: req.params.id, status: "due" }, { status: "paid", paidAt: new Date(), method: String(req.body.method || "by hand") }, { new: true }).lean();
-  if (!i) throw fail(409, "Already paid");
-  const plan = await M.Plan.findOne({ key: i.planKey }).lean();
-  await M.Organization.updateOne({ _id: i.organizationId }, { plan: i.planKey, expiresAt: new Date(Date.now() + 31 * 86400e3) });
-  await credits.subscription(i.organizationId);
-  await M.Subscription.updateOne({ organizationId: i.organizationId }, { planKey: i.planKey, status: "active", renewsAt: new Date(Date.now() + 30 * 86400e3), cancelAtEnd: false });
-  await credits.grant(i.organizationId, plan?.limits?.credits || 0, `Plan ${plan?.name}`);
-  await log(req, "invoice.paid", { entityId: i._id, summary: `${i.organizationId} ${i.amount}` });
-  res.json(i);
-}));
-router.post("/credits", handle(async (req, res) => { if (!(await M.Organization.exists({ _id: req.body.org }))) throw fail(404, "Workspace not found"); await log(req, "credits.granted", { summary: `${req.body.org}: ${req.body.amount}` }); res.json(await credits.grant(req.body.org, Number(req.body.amount) || 0, `by ${req.user.name}`)); }));
 
 /* ---------- AI ---------- */
 router.get("/ai", handle(async (req, res) => {
@@ -146,15 +154,9 @@ router.get("/ai/costs", handle(async (req, res) => {
   const [types, tenants, tasks, models, all, allocation, orgs] = await Promise.all([by("costType"), by("organizationId"), by("task"), by("model"), M.AiUsageRecord.aggregate([{ $match: { month } }, { $group: { _id: null, ...sum } }]), M.AiCostAllocation.findOne({ month }).lean(), M.Organization.find().select("name plan").lean()]);
   const fam = (f) => tasks.filter((t) => TASKS[t._id]?.family === f).reduce((a, t) => ({ n: a.n + t.ok - t.hits, cost: a.cost + t.selfHosted + t.paid }), { n: 0, cost: 0 });
   const per = (x) => (x.n ? Math.round((x.cost / x.n) * 10000) / 10000 : null);
-  const fairUse = [];
-  for (const t of tenants) { const o = orgs.find((x) => x._id === t._id); const p = await credits.planOf(t._id); t.name = o?.name || "(deleted workspace)"; if (t.credits > (p.limits?.credits || 0)) fairUse.push({ org: t._id, name: t.name, credits: t.credits, plan: p.limits?.credits }); }
+  for (const t of tenants) t.name = orgs.find((x) => x._id === t._id)?.name || (t._id === "platform" ? "Platform" : "(deleted workspace)");
   const a = all[0] || { requests: 0, selfHosted: 0, paid: 0, hits: 0, cacheable: 0, ok: 0 };
-  const alerts = [];
-  if (a.paid > 0) alerts.push(`Paid AI expense is ${Math.round(a.paid * 100) / 100}`);
-  const target = Number(process.env.AI_TARGET_COST_PER_REQUEST) || 0.5;
-  const model = types.find((x) => x._id === "self_hosted")?.requests || 0;
-  if (model > 0 && a.selfHosted / model > target) alerts.push(`Self-hosted cost per request ${Math.round((a.selfHosted / model) * 1000) / 1000} is above ${target}`);
-  for (const f of fairUse) alerts.push(`${f.name} is over its fair use (${f.credits} of ${f.plan})`);
+  const alerts = (await aiAlerts(month)).map((x) => x.title);
   res.json({ month, paidExpense: a.paid, selfHostedExpense: { estimated: a.selfHosted, allocated: allocation ? allocation.servers + allocation.storage + allocation.bandwidth + allocation.engineering : Number(process.env.AI_SERVER_MONTHLY_COST) || 0, detail: allocation }, ruleBased: types.find((x) => x._id === "rules")?.requests || 0, types, tenants, tasks, models, cacheHitRate: a.cacheable ? Math.round((a.hits / a.cacheable) * 1000) / 10 : null, errorRate: a.requests ? Math.round(((a.requests - a.ok) / a.requests) * 1000) / 10 : null, costPer: { contentItem: per(fam("content")), campaignAnalysis: per(fam("analysis")), supportReply: per(fam("support")), lead: per(fam("lead")) }, alerts, queues: await queue.health() });
 }));
 router.put("/ai/costs/:month", handle(async (req, res) => { if (!/^\d{4}-\d{2}$/.test(req.params.month)) throw fail(400, "Month like 2026-11"); await log(req, "ai.cost_allocation", { summary: req.params.month, after: req.body }); res.json(await M.AiCostAllocation.findOneAndUpdate({ month: req.params.month }, Object.fromEntries(["servers", "storage", "bandwidth", "engineering"].map((k) => [k, Math.max(0, Number(req.body[k]) || 0)])), { upsert: true, new: true })); }));
@@ -171,8 +173,7 @@ router.get("/health", handle(async (req, res) => {
   const [runs, dead, webhooks, publish, accounts, outbound] = await Promise.all([M.WorkflowRun.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: { s: "$status", e: "$engine" }, n: { $sum: 1 } } }]), M.DeadLetter.countDocuments({ status: "open" }), M.WebhookEvent.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: "$status", n: { $sum: 1 } } }]), M.PublishingAttempt.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: "$ok", n: { $sum: 1 } } }]), M.SocialAccount.aggregate([{ $group: { _id: "$health", n: { $sum: 1 } } }]), M.OutboundMessage.aggregate([{ $match: { createdAt: { $gte: since } } }, { $group: { _id: { c: "$channel", s: "$status" }, n: { $sum: 1 } } }])]);
   res.json({ engine: ORCHESTRATION_ENGINE, database: true, redis: queue.redis ? queue.redis.status === "ready" : null, storage: await storage.health(), n8n, ai: registry.snapshot(), queues: await queue.health(), runs, dead, webhooks, publish, accounts, outbound });
 }));
-router.get("/audit", handle(async (req, res) => res.json(await named(await M.AuditLog.find(req.query.org ? { organizationId: String(req.query.org) } : {}).sort({ createdAt: -1 }).limit(300).lean()))));
 router.get("/workflows", handle(async (req, res) => res.json(await M.WorkflowDefinition.find().sort({ key: 1 }).lean())));
-router.put("/workflows/:key", handle(async (req, res) => res.json(await M.WorkflowDefinition.findOneAndUpdate({ key: req.params.key }, pick(req.body, ["enabled", "engine"]), { new: true }))));
+router.put("/workflows/:key", changeOne(M.WorkflowDefinition, ["enabled"], "workflow.changed")); // which engine runs them is ORCHESTRATION_ENGINE
 
 module.exports = router;

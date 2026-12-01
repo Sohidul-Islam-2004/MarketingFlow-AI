@@ -35,7 +35,8 @@ router.post("/signup", handle(async (req, res) => {
     orgId = DEFAULT_TENANT;
     await Organization.updateOne({ _id: orgId }, { $set: { name: business } }, { upsert: true });
   } else {
-    orgId = (await Organization.create({ name: business }))._id;
+    const { trialDays } = await require("../services/platformSettings").load();
+    orgId = (await Organization.create({ name: business, expiresAt: trialDays ? new Date(Date.now() + trialDays * 86400e3) : null }))._id;
   }
   const user = await User.create({ organizationId: orgId, name, email, passwordHash: await hashPassword(password), lastLoginAt: new Date() });
   await startSession(req, res, user);
@@ -61,7 +62,7 @@ router.post("/login", handle(async (req, res) => {
     }
     throw fail(401, "Wrong email or password");
   }
-  const org = await Organization.findById(user.organizationId).select("suspended expiresAt").lean();
+  const org = await Organization.findById(user.organizationId).select("suspended expiresAt graceDays").lean();
   const blocked = isAdminEmail(user.email) ? null : blockedReason(org);
   if (blocked === "suspended") throw fail(403, "Your account is suspended. Please contact MarketingFlow.");
   // an expired account can still log in: it sees the "plan has ended" screen

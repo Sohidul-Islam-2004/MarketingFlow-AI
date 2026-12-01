@@ -23,3 +23,4 @@ jobs:
           docker compose -p mf2-ci up -d --build mongo redis minio web worker
       - run: timeout 180 sh -c 'until curl -fs http://localhost:3100/api/ready; do sleep 3; done'
       - run: node --test --test-name-pattern="isolation|roles|webhooks|concurrent|idempotent|governance|agency|refund|fulfilment|onboarding|catalogue|VAT" tests/e2e.test.js # no model in CI
+      - run: npm run test:admin

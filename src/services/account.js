@@ -3,17 +3,27 @@
 // routes/admin.js (Super Admin) and routes/auth.js (set-password page).
 const { User } = require("../models");
 const { sha256, randomToken } = require("../lib/crypto");
-const { SUPER_ADMIN_EMAILS, PUBLIC_BASE_URL } = require("../config");
+const { SUPER_ADMIN_EMAILS, PUBLIC_BASE_URL, SANDBOX } = require("../config");
+const settings = require("./platformSettings");
 
 const LINK_DAYS = 7;
 
-const isAdminEmail = (email) => SUPER_ADMIN_EMAILS.includes(String(email || "").toLowerCase());
+// The demo logins have a known password: outside the sandbox none of them is a Super Admin, whatever .env says
+const isAdminEmail = (email) => { const e = String(email || "").toLowerCase(); return SUPER_ADMIN_EMAILS.includes(e) && (SANDBOX || !e.endsWith("@demo.marketingflow.local")); };
 
-// Why a shop can't use the app right now: "suspended", "expired" or null (all good)
+const DAY = 86400e3;
+// Until when the shop works: the end of the paid time plus the grace period (null = no end)
+function graceEnd(org) {
+  if (!org?.expiresAt) return null;
+  return new Date(+new Date(org.expiresAt) + (org.graceDays ?? settings.current().graceDays) * DAY);
+}
+
+// Why a shop can't use the app right now: "suspended", "expired" or null (all good, also during the grace period).
+// The org needs: suspended, expiresAt, graceDays
 function blockedReason(org) {
   if (!org) return null;
   if (org.suspended) return "suspended";
-  if (org.expiresAt && new Date(org.expiresAt) < new Date()) return "expired";
+  if (org.expiresAt && graceEnd(org) < new Date()) return "expired";
   return null;
 }
 
@@ -28,4 +38,4 @@ async function passwordLink(userId, req) {
   return { link: `${base}/#set-password?token=${token}`, days: LINK_DAYS };
 }
 
-module.exports = { isAdminEmail, blockedReason, passwordLink };
+module.exports = { isAdminEmail, blockedReason, graceEnd, passwordLink };

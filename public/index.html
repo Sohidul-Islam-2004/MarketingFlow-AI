@@ -14,6 +14,7 @@
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%234f46e5'/%3E%3Cpath d='M24 8 17.5 25l-3.2-7.3L7 14.5z' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linejoin='round'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+Bengali:wght@400;600&display=swap" />
     <link rel="stylesheet" href="/css/app.css" />
+    <link rel="stylesheet" href="/css/admin.css" /><!-- the Super Admin portal -->
     <link rel="stylesheet" href="/css/motion.css" /><!-- movement; off when the person asks for less of it -->
     <link rel="stylesheet" href="/css/phone.css" media="(max-width: 800px)" /><!-- the whole phone look -->
   </head>
@@ -37,11 +38,13 @@
           <button class="bell" id="bell" title="Notifications"></button>
         </div>
         <nav id="nav"></nav>
+        <a class="nav to-admin" id="toAdmin" href="#admin" hidden></a><!-- Super Admins only: workspace -> portal -->
         <div class="me">
           <div class="avatar" id="meAvatar"></div>
           <div><b id="meName"></b><small id="meBusiness"></small></div>
           <button id="logout" title="Log out"></button>
         </div>
+        <a class="to-workspace" id="toWorkspace" href="#overview" hidden></a><!-- portal -> workspace -->
       </aside>
       <main id="page"></main>
       <!-- Phone only: bottom bar Home · Chats · Orders · Products · More (filled by js/app.js) -->

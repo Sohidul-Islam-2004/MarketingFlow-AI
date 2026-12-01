@@ -4,6 +4,7 @@
 //
 //   npm run seed:demo                  (= docker exec mf2-worker node scripts/seed-demo.js)
 //   npm run seed:demo -- --shop-only   only the demo shop
+//   npm run seed:demo -- --clear-admin takes the Super Admin portal's demo customers out again (seed-demo-admin.js)
 //   npm run seed:demo -- --clear-own   takes the demo data out of the Super Admin's workspace again
 //
 // - Running it again is safe: every record has a fixed id, what exists is left alone (posts that are still waiting get a
@@ -415,10 +416,12 @@ async function fill(shopKey, org) {
 async function main() {
   if (!SANDBOX) throw new Error("The demo data is only made with SANDBOX_MODE=on (its logins have a known password)");
   await connectDB();
+  const portal = require("./seed-demo-admin");
   if (process.argv.includes("--clear-own")) return runSystem(clearOwn);
+  if (process.argv.includes("--clear-admin")) return portal.clear();
   await fill("demo", DEMO);
   if (!process.argv.includes("--shop-only")) {
-    const owner = await runSystem(() => M.User.findOne({ email: { $in: SUPER_ADMIN_EMAILS } }).lean());
+    const owner = await runSystem(() => M.User.findOne({ email: { $in: SUPER_ADMIN_EMAILS.filter((e) => e !== portal.ADMIN) } }).lean());
     SHOP = SHOPS.own;
     const why = !owner ? "there is no Super Admin yet" : await runSystem(() => realData(owner.organizationId));
     if (why) console.log(`\nThe Super Admin's workspace was left alone: ${why}`);
@@ -429,7 +432,9 @@ async function main() {
       await fill("own", owner.organizationId);
     }
   }
+  const isAdmin = process.argv.includes("--shop-only") ? null : await portal.seed(PASSWORD);
   console.log(`\nLogins (password ${process.env.DEMO_PASSWORD ? "from DEMO_PASSWORD" : PASSWORD}):`);
   for (const [, name, email, role] of TEAM) console.log(`  ${email}  ${name}, ${role || "owner"}`);
+  if (isAdmin !== null) console.log(`  ${portal.ADMIN}  Platform Admin, ${isAdmin ? "Super Admin" : "NOT a Super Admin yet: add this email to SUPER_ADMIN_EMAILS in .env and restart"}`);
 }
 main().then(() => mongoose.disconnect()).then(() => process.exit(0)).catch((e) => { console.error("Demo data:", e.message); process.exit(1); });

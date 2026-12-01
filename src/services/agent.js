@@ -63,7 +63,7 @@ function attachmentText(text, captions = [], products = []) {
 }
 
 async function aiSettings(org) {
-  const o = await Organization.findById(org).select("ai zones name suspended expiresAt support").lean();
+  const o = await Organization.findById(org).select("ai zones name suspended expiresAt graceDays support").lean();
   return { ...o, blocked: !!blockedReason(o), ai: { enabled: true, autoConfirm: true, tone: "friendly", handoffBelow: 60, knowledge: "", deliveryTime: "", handoffMessage: "", ...(o?.ai || {}) } };
 }
 

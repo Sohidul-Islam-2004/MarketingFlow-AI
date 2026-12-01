@@ -42,6 +42,7 @@ app.get("/api/health", health.live);
 app.get("/api/ready", health.ready);
 app.get("/api/openapi.json", (_req, res) => res.json(require("./src/openapi").spec(app)));
 app.get("/api/docs", (_req, res) => res.type("html").send(require("./src/openapi").html()));
+app.get("/admin", (_req, res) => res.redirect("/#admin")); // the Super Admin portal
 app.use(express.static(path.join(__dirname, "public")));
 app.use("/uploads", (req, res, next) => {
   let p;
@@ -111,7 +112,7 @@ app.use("/api/analytics", K.analytics);
 app.use("/api/competitors", K.comp);
 app.use("/api/accounts", K.health, meta.router);
 app.use("/api/learn", require("./src/routes/learn"));
-app.use("/api/admin", requireAdmin, require("./src/routes/admin"), require("./src/routes/adminPlatform")); // Super Admin only
+app.use("/api/admin", requireAdmin, require("./src/routes/admin"), require("./src/routes/adminBilling"), require("./src/routes/adminPlatform")); // Super Admin only
 app.use("/api/settings", require("./src/routes/settings"));
 app.use("/api/push", require("./src/routes/push")); // phone / computer alerts
 app.use("/api/store", require("./src/routes/store")); // the shop's WooCommerce / Shopify website

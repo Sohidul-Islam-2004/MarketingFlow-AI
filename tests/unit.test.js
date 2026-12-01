@@ -316,3 +316,55 @@ test("a slow answer is kept for the person who asked", async () => {
   assert.equal((await ask("x")).statusCode, 410);
   assert.equal(c.res.body, undefined, "other callers just wait");
 });
+
+test("subscriptions: months, periods, prices, grace period, reminders", () => {
+  const S = require("../src/services/subscriptions"), { blockedReason, graceEnd } = require("../src/services/account");
+  const d = (x) => new Date(x).toISOString().slice(0, 10), now = new Date("2026-06-15T00:00:00Z"), day = 86400e3;
+  assert.equal(d(S.addMonths("2026-01-31T00:00:00Z", 1)), "2026-02-28");
+  assert.equal(d(S.addMonths("2028-01-31T00:00:00Z", 1)), "2028-02-29");
+  assert.equal(d(S.addMonths("2026-11-30T00:00:00Z", 3)), "2027-02-28");
+  assert.equal(d(S.addMonths("2026-03-31T00:00:00Z", -1)), "2026-02-28");
+  assert.equal(d(S.period("2026-07-01T00:00:00Z", now, 1).end), "2026-08-01"); // still running: no paid day is lost
+  assert.equal(d(S.period("2026-05-01T00:00:00Z", now, 1).end), "2026-07-15"); // ended: from the payment
+  assert.equal(d(S.period(null, now, 2).end), "2026-08-15");
+  assert.deepEqual(S.price({ price: 1500 }, null, 3), { base: 4500, discount: 0, total: 4500 });
+  assert.deepEqual(S.price({ price: 1500 }, { customPrice: 999.99, discountPercent: 10 }, 3), { base: 2999.97, discount: 300, total: 2699.97 });
+  assert.equal(S.price({ price: 1500 }, { customPrice: 0 }, 1).total, 0, "an own price of 0 is a price");
+  const paid = { price: 1500 }, org = (n, more = {}) => ({ expiresAt: new Date(+now + n * day), graceDays: 3, ...more });
+  assert.equal(S.access(org(5), null, paid, now).state, "active");
+  assert.equal(S.access(org(5), { status: "trial" }, paid, now).state, "trial");
+  assert.equal(S.access(org(5), null, { price: 0 }, now).state, "trial");
+  assert.equal(S.access(org(-2), null, paid, now).state, "grace");
+  assert.equal(S.access(org(-4), null, paid, now).state, "expired");
+  assert.equal(S.access(org(5, { suspended: true }), null, paid, now).state, "suspended");
+  assert.equal(S.access({ expiresAt: null }, null, paid, now).daysLeft, null);
+  assert.deepEqual([6, 3, 2, 0, 8].map((n) => S.reminderFor(n, [7, 3, 1])), [7, 3, 3, 1, null]);
+  const ended = new Date(Date.now() - 2 * day);
+  assert.equal(blockedReason({ expiresAt: ended, graceDays: 3 }), null);
+  assert.equal(blockedReason({ expiresAt: ended, graceDays: 1 }), "expired");
+  assert.equal(blockedReason({ expiresAt: ended, graceDays: 0 }), "expired");
+  assert.equal(blockedReason({ suspended: true }), "suspended");
+  assert.equal(graceEnd({ expiresAt: null }), null);
+});
+
+test("platform settings take only good values", () => {
+  const { clean, DEFAULTS, current } = require("../src/services/platformSettings");
+  assert.deepEqual(clean({ reminderDays: "1, 14,3,3", currency: "usd", hack: 1 }), { reminderDays: [14, 3, 1], currency: "USD" });
+  for (const bad of [{ graceDays: 1.5 }, { graceDays: "" }, { trialDays: 999 }, { currency: "BD" }, { reminderDays: "" }, { sellerName: " " }, { aiTargetCost: -1 }]) assert.throws(() => clean(bad), JSON.stringify(bad));
+  assert.equal(current().graceDays, DEFAULTS.graceDays); // without a database too
+});
+
+test("the audit log can't be changed or deleted by any query", async () => {
+  const { AuditLog } = require("../src/models");
+  for (const q of [() => AuditLog.updateOne({}, { summary: "x" }), () => AuditLog.updateMany({}, {}), () => AuditLog.findOneAndUpdate({}, {}), () => AuditLog.deleteOne({}), () => AuditLog.deleteMany({}), () => AuditLog.findOneAndDelete({})]) await assert.rejects(runSystem(q), /can't be changed/);
+});
+
+test("every Super Admin page has a screen and a name", () => {
+  const fs = require("fs"), path = require("path"), read = (f) => fs.readFileSync(path.join(__dirname, "..", f), "utf8");
+  const app = read("public/js/app.js"), menu = [...app.match(/const ADMIN_MENU = (.*);/)[1].matchAll(/\["(admin[\w-]*)", "([^"]+)"/g)].map((m) => m[2]);
+  assert.deepEqual(menu, ["Dashboard", "Customers", "Subscriptions", "Plans & pricing", "Pages", "AI usage", "Payments", "Invoices & receipts", "Alerts", "Audit logs", "System settings"]);
+  for (const [, id] of app.match(/const ADMIN_MENU = (.*);/)[1].matchAll(/\["(admin[\w-]*)", "[^"]+"/g)) {
+    const [, file, name] = app.match(new RegExp(`(?:^|[ "])${id}"?: \\["(\\w+)", "(\\w+)"\\]`, "m"));
+    assert.match(read(`public/js/pages/${file}.js`), new RegExp(`export async function ${name}\\(`), id);
+  }
+});

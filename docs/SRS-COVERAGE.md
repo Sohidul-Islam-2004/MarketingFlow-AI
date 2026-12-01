@@ -11,7 +11,22 @@
 | Next.js + TypeScript, MySQL + Prisma (recommended) | Express + plain JS, MongoDB + Mongoose | The existing working product runs on it. A rewrite would have put every working feature at risk. |
 | Row locks, DECIMAL, unique constraints (MySQL words) | MongoDB transactions with conditional updates, whole poisha, unique indexes | Same guarantee on this database |
 | Prisma client extension | Mongoose plugin + AsyncLocalStorage (`src/lib/tenant.js`) | Same rule: unscoped queries are refused |
-| 14–32B model for long texts | 4B and 1.7B | The development GPU has 4 GB. A bigger model is a setting in Super Admin → AI |
+| 14–32B model for long texts | 4B and 1.7B | The development GPU has 4 GB. A bigger model is a setting in Super Admin → AI usage |
+
+## Super Admin portal (2026-12)
+
+| Requirement | Where | State |
+|---|---|---|
+| FR-TEN-01..04, F24 customers: create, filter, suspend, activate, expire | Customers, Subscriptions (`routes/admin.js`, `routes/adminBilling.js`, `services/subscriptions.js`) | Done, tested (`tests/admin.test.js`) |
+| Plans, limits, trials, grace periods, renewals, credits (FR-SHR-01) | Plans & pricing, Subscriptions, System settings | Done, tested |
+| F23 Pages and assets of all customers, token check | Pages | Done. Real tokens need a Meta app |
+| FR-COM-PAY-01..04 for the platform's own payments | Payments, Invoices & receipts; Workspace → Billing | Done, tested. Recorded and verified by a person: no gateway callback pays a subscription by itself |
+| AI-COST-01..04 | AI usage → Usage & costs; alerts go to the Super Admins | Done, tested |
+| AI-GW-03..05 | AI usage → Models, Prompts | Done |
+| AI-LOCK-01..05 | AI usage → Paid-AI lock: off, fresh code, reason, scope, cap, end, audit | Done, tested |
+| AI-BENCH-01..04 | AI usage → Benchmark | Done. The gate itself is an `.env` setting |
+| FR-ONB-05, FR-DYN-01 | System settings → Business types & fields, Categories, Business models, Templates | Done, tested. Business models are data now |
+| §15 audit log | Audit logs. No query of the app can change or delete a row | Done, tested. Someone with database access still can |
 
 ## Requirements
 

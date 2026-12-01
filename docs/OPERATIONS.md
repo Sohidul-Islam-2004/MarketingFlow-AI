@@ -5,7 +5,9 @@
 | Check | Where |
 |---|---|
 | `SANDBOX_MODE=off`, `AI_BENCHMARK_GATE=on`, `ALLOW_SIGNUP` as wanted | `.env` |
-| The demo shop (`npm run seed:demo`) is deleted | Super Admin → Customers |
+| The demo shop is deleted, `npm run seed:demo -- --clear-admin` was run, `superadmin@demo.marketingflow.local` is out of `SUPER_ADMIN_EMAILS` | Super Admin → Customers, `.env` |
+| Seller details, "how customers pay", trial and grace days | Super Admin → System settings |
+| Every Super Admin must use two-step login: on | Super Admin → System settings |
 | `TRUST_PROXY` names the proxy when it has a public address | `.env` |
 | `PUBLIC_BASE_URL` (https) and a reverse proxy / tunnel in front of `mf2-web` | `.env` |
 | Super Admin has two-step login; `SEED_ADMIN_PASSWORD` changed in the app and emptied in `.env` | Workspace → Security |
@@ -13,7 +15,7 @@
 | n8n (if used): owner account made, editor not public, `N8N_ENCRYPTION_KEY` in a safe place | http://localhost:5679, `.env` |
 | Meta Business Verification and App Review | developers.facebook.com |
 | SMTP, payment gateways, couriers set to live | `.env`, Payments → Gateways, Fulfilment → Couriers |
-| Benchmark run on the production GPU, content rated by people | Super Admin → AI → Benchmark |
+| Benchmark run on the production GPU, content rated by people | Super Admin → AI usage → Benchmark |
 | `TOKEN_ENC_KEY` stored in a safe place. Without it saved tokens can't be read | password manager |
 | Managed MongoDB replica set (3 nodes), Redis with persistence, S3 storage | `DATABASE_URL`, `REDIS_URL`, `S3_*` |
 
@@ -48,12 +50,12 @@ Point-in-time: keep the oplog (`mongodump --oplog` nightly + oplog tailing) or u
 | Redis full | `docker exec mf2-redis redis-cli info memory`; policy is noeviction on purpose |
 | Suspicious login | Workspace → Audit; Team → disable the person; they are logged out within 15 seconds |
 | Someone asks to be deleted | Workspace → Audit → Data → Erase a person |
-| Paid AI expense is not 0 | Super Admin → AI → Costs / Paid lock → Revoke |
+| Paid AI expense is not 0 | Super Admin → AI usage → Paid-AI lock → Revoke |
 
 ## Monitoring
 
-`/api/ready` (database, Redis) for the load balancer. Super Admin → Platform: queues, webhooks, publishing, accounts, workflow runs, dead letters. Super Admin → AI → Costs: latency, errors, cache, cost per shop. Logs go to stdout: ship them with your log agent. Every response has `X-Request-Id`, which is also in the audit log.
+`/api/ready` (database, Redis) for the load balancer. Super Admin → System settings → Health: queues, webhooks, publishing, accounts, workflow runs, dead letters. Super Admin → AI usage: latency, errors, cache, cost per shop. Logs go to stdout: ship them with your log agent. Every response has `X-Request-Id`, which is also in the audit log.
 
 ## Data retention (days, per shop in Workspace → Audit → Data)
 
-Webhook payloads 14, workflow runs 90, notifications 90, competitor captures 180, outbound messages 180, AI usage 400, conversations and audit: kept. A shop can change them.
+Webhook payloads 14, workflow runs 90, notifications 90, competitor captures 180, outbound messages 180, AI usage 400, conversations: kept. A shop can change them. The audit log is always kept.

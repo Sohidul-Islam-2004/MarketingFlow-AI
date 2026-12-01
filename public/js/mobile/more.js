@@ -52,12 +52,7 @@ export async function render(root) {
       ${link("#settings", "settings", "grey", "Settings", "AI, delivery fees, business, password")}
     </div>
 
-    ${me.user.isAdmin ? `${title("Super Admin")}<div class="m-list">
-      ${link("#admin-customers", "admin-customers", "grey", "Shops")}
-      ${link("#admin-pages", "admin-pages", "grey", "All Pages")}
-      ${link("#admin-types", "tag", "grey", "Business types")}
-      ${link("#admin-ai", "sparkle", "grey", "AI")}
-      ${link("#admin-platform", "settings", "grey", "Platform")}</div>` : ""}
+    ${me.user.isAdmin ? `${title(t("Super admin"))}<div class="m-list">${link("#admin", "fraud", "green", t("Super admin"), "Customers, payments, plans, AI and settings")}</div>` : ""}
 
     <div class="m-list mt">${row({ action: "logout", lead: leadIcon("logout", "red"), title: "Log out", chevron: false, cls: "danger" })}</div>
     <p class="m-foot">MarketingFlow AI</p>

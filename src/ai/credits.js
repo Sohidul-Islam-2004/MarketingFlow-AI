@@ -13,8 +13,9 @@ async function seedPlans() { for (const p of PLANS) await runSystem(() => Plan.u
 
 async function planOf(org) {
   return runSystem(async () => {
-    const o = await Organization.findById(org).select("plan").lean();
-    return (await Plan.findOne({ key: o?.plan || "trial" }).lean()) || PLANS[0];
+    const o = await Organization.findById(org).select("plan limits").lean();
+    const plan = (await Plan.findOne({ key: o?.plan || "trial" }).lean()) || PLANS[0];
+    return o?.limits ? { ...plan, limits: { ...plan.limits, ...o.limits } } : plan; // agreed with this customer
   });
 }
 
@@ -69,7 +70,6 @@ async function grant(org, amount, note) {
 // The renewal date: free plans get their credits again, paid plans get the next invoice (3 days before), cancelled ones end
 async function renewDue(now = new Date()) {
   const { SubscriptionInvoice } = require("../models");
-  const { nextNumber } = require("../lib/tx");
   const { notify } = require("../lib/notify");
   const subs = await runSystem(() => Subscription.find({ renewsAt: { $ne: null, $lt: new Date(+now + 3 * 86400e3) } }).limit(500).lean());
   let n = 0;
@@ -79,8 +79,8 @@ async function renewDue(now = new Date()) {
     if (s.renewsAt > now && (!invoiced || s.cancelAtEnd)) return 0;
     if (invoiced && !s.cancelAtEnd) {
       if (await SubscriptionInvoice.exists({ organizationId: org, $or: [{ status: "due" }, { createdAt: { $gte: new Date(+s.renewsAt - 10 * 86400e3) } }] })) return 0;
-      const i = await SubscriptionInvoice.create({ organizationId: org, number: await nextNumber("subinv", "SUB-", 5, org), planKey: plan.key, amount: plan.price, dueAt: s.renewsAt });
-      await notify(org, `Invoice ${i.number}: plan ${plan.name}`, `${plan.price} is due on ${new Date(s.renewsAt).toISOString().slice(0, 10)}`, "billing");
+      const i = await require("../services/subscriptions").createInvoice(org, plan.key, 1, { dueAt: s.renewsAt });
+      await notify(org, `Invoice ${i.number}: plan ${plan.name}`, `${i.amount} is due on ${new Date(s.renewsAt).toISOString().slice(0, 10)}`, "billing");
       return 1;
     }
     const next = s.cancelAtEnd ? (await Plan.findOne({ key: "trial" }).lean()) || PLANS[0] : plan;

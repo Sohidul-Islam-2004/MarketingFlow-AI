@@ -1,16 +1,18 @@
 // Business onboarding and dynamic product fields (SRS 5 and 6). Everything is data: a new business type with its
 // fields is added in Admin → Business types, without code (FR-DYN-01, FR-ONB-05).
-const { BusinessCategory, BusinessSubcategory, BusinessType, ConfigTemplate, ProductFieldTemplate, TenantConfiguration, Organization, Product, ProductAttributeValue, Prescription, Brand, ContentPillar, Warehouse, Pipeline, SlaPolicy } = require("../models");
+const { BusinessModel, BusinessCategory, BusinessSubcategory, BusinessType, ConfigTemplate, ProductFieldTemplate, TenantConfiguration, Organization, Product, ProductAttributeValue, Prescription, Brand, ContentPillar, Warehouse, Pipeline, SlaPolicy } = require("../models");
 const data = require("../data/taxonomy");
 const { fail } = require("../lib/errors");
 const { newId } = require("../models/_base");
 const { runSystem } = require("../lib/tenant");
 
-const MODELS = ["B2C", "B2B", "D2C", "Wholesale", "Service-based"];
+const MODELS = ["B2C", "B2B", "D2C", "Wholesale", "Service-based"]; // the first filling; then BusinessModel decides
+const models = async () => (await BusinessModel.find({ active: true }).sort({ order: 1 }).lean()).map((m) => m.name);
 const FIELD_TYPES = ["text", "number", "dropdown", "multiselect", "date", "boolean", "file"];
 
 async function seed() {
   await runSystem(async () => {
+    if (!(await BusinessModel.exists({}))) await BusinessModel.insertMany(MODELS.map((name, i) => ({ key: data.slug(name), name, order: i + 1 })), { ordered: false }).catch((e) => { if (e.code !== 11000) throw e; });
     if (await BusinessCategory.exists({})) return;
     for (const name of Object.keys(data.FIELDS)) {
       const key = data.slug(name);
@@ -49,15 +51,15 @@ async function generateConfiguration(org, { categoryKey, subcategoryKey, busines
   if (!sub || !sub.categoryKeys.includes(categoryKey)) throw fail(400, "Choose a subcategory of this category");
   if (String(businessName || "").trim().length < 2) throw fail(400, "Write the business name");
   if (String(businessName).trim().length > 100) throw fail(400, "The business name is too long (max 100 letters)");
-  const models = [].concat(businessModels || []).filter((m) => MODELS.includes(m));
-  if (!models.length) throw fail(400, "Choose at least one business model");
+  const known = await models(), chosen = [].concat(businessModels || []).filter((m) => known.includes(m));
+  if (!chosen.length) throw fail(400, "Choose at least one business model");
 
   const [ai, marketing, integration, fields] = await Promise.all([template("ai_workflow", categoryKey), template("marketing", categoryKey), template("integration", categoryKey), fieldsOfType(sub.businessTypeKey)]);
   const old = await TenantConfiguration.findOne({ organizationId: org }).lean();
   const keep = new Set(old && old.subcategoryKey === subcategoryKey ? old.edited || [] : []);
   const pick = (name, fresh) => (keep.has(name) ? old[name] : fresh); // what the shop edited stays (FR-ONB-04)
   const config = await TenantConfiguration.findOneAndUpdate({ organizationId: org, single: "one" }, {
-    categoryKey, subcategoryKey, businessModels: models, businessTypeKey: sub.businessTypeKey,
+    categoryKey, subcategoryKey, businessModels: chosen, businessTypeKey: sub.businessTypeKey,
     fields: pick("fields", fields), aiWorkflow: pick("aiWorkflow", ai.data), marketing: pick("marketing", marketing.data), integration: pick("integration", integration.data),
     templateVersions: { ai_workflow: ai.version, marketing: marketing.version, integration: integration.version }, edited: [...keep],
   }, { upsert: true, new: true }).lean();
@@ -169,4 +171,4 @@ async function orderBlocks(org, productIds, phone) {
   return out;
 }
 
-module.exports = { MODELS, FIELD_TYPES, seed, generateConfiguration, startingData, formFields, fieldsOfType, cleanAttributes, saveAttributes, buildVariants, aiFacts, regulatedFrom, orderBlocks };
+module.exports = { models, FIELD_TYPES, seed, generateConfiguration, startingData, formFields, fieldsOfType, cleanAttributes, saveAttributes, buildVariants, aiFacts, regulatedFrom, orderBlocks };

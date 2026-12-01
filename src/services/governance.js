@@ -88,7 +88,7 @@ async function disconnectMeta(org, c, why) {
 }
 
 // Retention: how long things are kept (days). Raw provider payloads are short-lived by default.
-const DEFAULTS = { WebhookEvent: 14, PaymentAttempt: 180, AiUsageRecord: 400, WorkflowRun: 90, OutboundMessage: 180, Notification: 90, CompetitorCapture: 180, DeadLetter: 180, ExportJob: 8, Conversation: 0, AuditLog: 0 };
+const DEFAULTS = { WebhookEvent: 14, PaymentAttempt: 180, AiUsageRecord: 400, WorkflowRun: 90, OutboundMessage: 180, Notification: 90, CompetitorCapture: 180, DeadLetter: 180, ExportJob: 8, Conversation: 0 }; // the audit log is always kept (SRS 15)
 async function retention() {
   const orgs = await runSystem(() => models.Organization.find({}).select("_id").lean());
   let n = 0;

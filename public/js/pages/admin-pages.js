@@ -1,4 +1,4 @@
-// Super Admin → All Pages: every Facebook Page and Instagram account connected by any shop.
+// Super Admin → Pages: every Facebook Page and Instagram account connected by any shop.
 // See which ones work, which need a reconnect, and how busy they are. Pages are only connected
 // by their owners (Facebook login): the admin can check, switch the AI off, or disconnect.
 import { get, post, del } from "../api.js";
@@ -51,6 +51,7 @@ function statusOf(p) {
   if (p.status !== "active") return pill("Reconnect needed", "red") + (p.statusNote ? `<div class="small muted" title="${esc(p.statusNote)}">${esc(p.statusNote.slice(0, 60))}</div>` : "");
   if (!p.webhooksOn) return pill("Messages off", "red");
   if (p.silent) return pill("Working, but quiet 7+ days", "yellow");
+  if (p.health && p.health !== "Connected") return pill(p.health, "yellow") + (p.missing?.length ? `<div class="small muted">missing: ${esc(p.missing.join(", "))}</div>` : "");
   return pill("Working", "green");
 }
 
@@ -60,8 +61,8 @@ async function draw(root) {
   const rows = data.rows.filter((p) => SHOW[filters.show](p) && (!q || `${p.accountName} ${p.business} ${p.accountId}`.toLowerCase().includes(q)));
   const t = data.totals;
   root.innerHTML = `
-    <div class="page-head"><div><h1>All Pages</h1><p>Every Facebook Page and Instagram account your customers connected. Checked by themselves every 6 hours.</p></div>
-      <button class="btn light" data-action="checkAll">Check all now</button></div>
+    <div class="page-head"><div><h1>Pages and Instagram accounts</h1></div>
+      <button class="btn light" data-action="checkAll">Check all tokens now</button></div>
     <div class="kpis">
       ${[["", "Connected", t.all], ["working", "Working", t.working], ["reconnect", "Reconnect needed", t.reconnect], ["webhooksOff", "Messages off", t.webhooksOff], ["silent", "Quiet 7+ days", t.silent], ["instagram", "Instagram", t.instagram || 0]]
         .map(([key, label, n]) => `<a href="#" class="kpi ${filters.show === key ? "on" : ""}" data-action="show" data-show="${key}"><div class="label">${label}</div><div class="value">${num(n)}</div></a>`).join("")}
@@ -74,7 +75,7 @@ async function draw(root) {
           const link = ig ? `https://instagram.com/${esc(p.accountName.replace(/^@/, ""))}` : `https://facebook.com/${esc(p.accountId)}`;
           return `<div class="row" style="flex-wrap:nowrap">${p.pictureUrl ? `<img src="${esc(p.pictureUrl)}" style="width:28px;height:28px;border-radius:50%">` : ""}<div><b>${esc(p.accountName)}</b> ${pill(ig ? "Instagram" : "Facebook", ig ? "pink" : "blue")}<div class="small muted"><a href="${link}" target="_blank" rel="noopener">${ig ? "open profile" : esc(p.accountId)}</a></div></div></div>`;
         }],
-        ["Shop", (p) => `${esc(p.business)}${p.shopState !== "active" ? ` ${pill(p.shopState === "expired" ? "Plan ended" : "Suspended", "yellow")}` : ""}<div class="small muted">connected ${dateOnly(p.connectedAt)}</div>`],
+        ["Customer", (p) => `<a class="link" href="#admin-customer?id=${esc(p.organizationId)}"><b>${esc(p.business)}</b></a>${p.shopState !== "active" ? ` ${pill(p.shopState === "expired" ? "Plan ended" : "Suspended", "yellow")}` : ""}<div class="small muted">connected ${dateOnly(p.connectedAt)}</div>`],
         ["Status", statusOf],
         ["Last message", (p) => (p.lastWebhookAt ? dateTime(p.lastWebhookAt) : `<span class="muted">none yet</span>`)],
         ["Chats (30 days)", (p) => num(p.chats30)],

@@ -23,7 +23,7 @@ const validEmail = (e) => /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e);
 const onboarding = express.Router();
 onboarding.get("/taxonomy", handle(async (req, res) => {
   const [categories, subcategories] = await Promise.all([M.BusinessCategory.find({ active: true }).sort({ order: 1 }).lean(), M.BusinessSubcategory.find({ active: true }).sort({ name: 1 }).lean()]);
-  res.json({ categories, subcategories, models: taxonomy.MODELS, config: await M.TenantConfiguration.findOne({ organizationId: req.org }).lean(), organization: await M.Organization.findById(req.org).select("name timezone currency country uiLanguage onboarded").lean() });
+  res.json({ categories, subcategories, models: await taxonomy.models(), config: await M.TenantConfiguration.findOne({ organizationId: req.org }).lean(), organization: await M.Organization.findById(req.org).select("name timezone currency country uiLanguage onboarded").lean() });
 }));
 onboarding.post("/generate", handle(async (req, res) => res.json(await taxonomy.generateConfiguration(req.org, req.body))));
 onboarding.put("/config", handle(async (req, res) => {
@@ -216,20 +216,36 @@ agency.get("/activity", handle(async (req, res) => {
 }));
 
 /* ---------- /api/billing ---------- */
+const subs = require("../services/subscriptions");
 const billing = express.Router();
 billing.get("/", handle(async (req, res) => {
   const [plan, plans, sub, invoices, ledger] = await Promise.all([credits.planOf(req.org), M.Plan.find({ active: true }).sort({ price: 1 }).lean(), credits.subscription(req.org), M.SubscriptionInvoice.find({ organizationId: req.org }).sort({ createdAt: -1 }).limit(24).lean(), M.CreditLedger.find({ organizationId: req.org }).sort({ createdAt: -1 }).limit(60).lean()]);
   const month = new Date().toISOString().slice(0, 7);
   const [usage, channel, users, pages] = await Promise.all([M.AiUsageRecord.aggregate([{ $match: { organizationId: req.org, month } }, { $group: { _id: "$costType", n: { $sum: 1 }, credits: { $sum: "$credits" }, cost: { $sum: { $add: ["$estimatedCost", "$actualCost"] } }, hits: { $sum: { $cond: [{ $eq: ["$cache", "hit"] }, 1, 0] } }, failed: { $sum: { $cond: ["$success", 0, 1] } } } }]), M.OutboundMessage.aggregate([{ $match: { organizationId: req.org, status: "sent", createdAt: { $gte: new Date(`${month}-01`) } } }, { $group: { _id: "$channel", n: { $sum: 1 }, cost: { $sum: "$cost" } } }]), M.Membership.countDocuments({ organizationId: req.org, status: "active" }), M.SocialAccount.countDocuments({ organizationId: req.org })]);
-  res.json({ plan, plans, subscription: sub, available: sub.credits - sub.reserved, invoices, ledger, usage, channel, counts: { users: users + 1, pages } });
+  const [org, payments] = await Promise.all([M.Organization.findById(req.org).select("expiresAt suspended graceDays").lean(), M.SubscriptionPayment.find({ organizationId: req.org }).sort({ createdAt: -1 }).limit(24).lean()]);
+  const platform = await require("../services/platformSettings").load();
+  res.json({ plan, plans, subscription: sub, available: sub.credits - sub.reserved, invoices, ledger, usage, channel, counts: { users: users + 1, pages }, payments, methods: subs.METHODS, payTo: platform.payTo, expiresAt: org?.expiresAt || null, ...subs.access(org || {}, sub, plan) });
 }));
+// "I have paid": waits until the Super Admin verifies it (Admin → Payments)
+billing.post("/payments", handle(async (req, res) => {
+  if ((await M.SubscriptionPayment.countDocuments({ organizationId: req.org, status: "pending" })) >= 5) throw fail(429, "Five of your payments are already waiting. Please wait for the answer.");
+  const b = req.body;
+  if (String(b.reference || "").trim().length < 4) throw fail(400, "Write the transaction number");
+  if (!(Number(b.amount) > 0)) throw fail(400, "Write the amount you paid");
+  if (!b.invoiceId && !(await M.Plan.exists({ key: String(b.planKey || ""), active: true, price: { $gt: 0 } }))) throw fail(400, "Choose a plan");
+  const p = await subs.recordPayment({ org: req.org, planKey: b.planKey, months: b.months, invoiceId: b.invoiceId || null, amount: b.amount, method: b.method, reference: b.reference, note: b.note, idemKey: b.idemKey, status: "pending" }, { by: req.user.name, source: "customer" });
+  require("../services/platformAlerts").run().catch((e) => console.warn("alerts:", e.message));
+  res.json({ _id: p._id, status: p.status, amount: p.amount });
+}));
+billing.get("/invoices/:id/print", handle(async (req, res) => res.type("html").send(await subs.printable("invoice", { invoiceId: req.params.id, org: req.org }))));
+billing.get("/payments/:id/receipt", handle(async (req, res) => res.type("html").send(await subs.printable("receipt", { paymentId: req.params.id, org: req.org }))));
 // A plan change makes an invoice; the plan starts when the Super Admin (or a gateway) marks it paid
 billing.post("/plan", handle(async (req, res) => {
   const plan = await M.Plan.findOne({ key: req.body.plan, active: true }).lean();
   if (!plan) throw fail(404, "Unknown plan");
   if (!plan.price) { await M.Organization.updateOne({ _id: req.org }, { plan: plan.key }); await M.Subscription.updateOne({ organizationId: req.org }, { planKey: plan.key }); return res.json({ ok: true }); }
-  const number = await require("../lib/tx").nextNumber("subinv", "SUB-", 5, req.org);
-  res.json(await M.SubscriptionInvoice.create({ organizationId: req.org, number, planKey: plan.key, amount: plan.price, dueAt: new Date(Date.now() + 7 * 86400e3) }));
+  const open = await M.SubscriptionInvoice.findOne({ organizationId: req.org, status: "due", planKey: plan.key }).lean();
+  res.json(open || (await subs.createInvoice(req.org, plan.key, 1))); // asked twice: still one invoice
 }));
 billing.post("/cancel", handle(async (req, res) => { await M.Subscription.updateOne({ organizationId: req.org }, { cancelAtEnd: true }); res.json({ ok: true }); }));
 

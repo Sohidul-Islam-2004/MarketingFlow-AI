@@ -15,9 +15,12 @@ const organizationSchema = new Schema(
 
     // Set by the Super Admin (routes/admin.js). A suspended or expired shop can't open the
     // dashboard and its AI stops answering customers.
-    plan: { type: String, default: "trial" }, // trial | basic | pro (just a label for now)
+    plan: { type: String, default: "trial" }, // a Plan's key
     expiresAt: { type: Date, default: null }, // null = no end date
     suspended: { type: Boolean, default: false },
+    suspendReason: { type: String, default: "" },
+    graceDays: { type: Number, default: null }, // days it still works after expiresAt; null = the platform setting
+    limits: { type: Schema.Types.Mixed, default: null }, // instead of the plan's own limits, e.g. { pages: 5 }
 
     // The shop's own Meta app (optional, services/metaApp.js). Empty = use the shared app from .env.
     // { appId, appSecret (encrypted), configId, name, savedAt, webhookOk, webhookNote }

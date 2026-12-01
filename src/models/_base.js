@@ -14,13 +14,15 @@ const { Mixed } = Schema.Types;
 // Short way to define a collection that belongs to a shop: string id, organizationId, createdBy, timestamps.
 //   define("Brand", { name: req, voice: {} }, { index: [{ name: 1 }], unique: [{ code: 1 }] })
 // Indexes always start with organizationId (SRS FR-DATA-02, NFR-SCALE-05). { global: true } = platform data without a shop.
-function define(name, shape, { index = [], unique = [], global: isGlobal = false } = {}) {
+function define(name, shape, { index = [], unique = [], global: isGlobal = false, appendOnly = false } = {}) {
   const schema = new Schema({
     _id: { type: String, default: newId },
     ...(isGlobal ? {} : { organizationId: { type: String, required: true } }),
     createdBy: { type: String, default: null },
     ...shape,
   }, { ...options, minimize: false });
+  // no query of the app can change or delete a row
+  if (appendOnly) schema.pre(["updateOne", "updateMany", "findOneAndUpdate", "findOneAndReplace", "replaceOne", "deleteOne", "deleteMany", "findOneAndDelete"], { query: true, document: false }, () => { throw new Error(`${name}: rows can't be changed`); });
   const lead = isGlobal ? {} : { organizationId: 1 };
   if (!isGlobal) schema.index({ organizationId: 1, createdAt: -1 });
   for (const i of index) schema.index({ ...lead, ...i });

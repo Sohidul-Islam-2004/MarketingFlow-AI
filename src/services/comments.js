@@ -116,7 +116,7 @@ async function hideOnFacebook(org, comment, hidden = true) {
 // Called for every new comment (from the webhook or the simulator)
 const handleNewComment = (org, input) => runTenant(org, () => newComment(org, input));
 async function newComment(org, { platform = "Facebook", pageId, commentId, postId, fromName, message }) {
-  const o = await Organization.findById(org).select("comments zones suspended expiresAt").lean();
+  const o = await Organization.findById(org).select("comments zones suspended expiresAt graceDays").lean();
   const settings = { autoReply: true, sendDm: true, delaySec: 30, needApproval: false, hideSpam: false, blockedWords: [], ...(o?.comments || {}) };
   if (blockedReason(o)) Object.assign(settings, { autoReply: false, sendDm: false, hideSpam: false }); // suspended / plan ended: comments are only saved
   let comment;

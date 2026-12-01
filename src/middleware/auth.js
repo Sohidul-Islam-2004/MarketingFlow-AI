@@ -3,6 +3,7 @@
 // context is open (lib/tenant.js), so no query can leave the workspace.
 const { Session, User, Organization, Membership, Role } = require("../models");
 const { isAdminEmail, blockedReason } = require("../services/account");
+const settings = require("../services/platformSettings");
 const { sha256, randomToken } = require("../lib/crypto");
 const { fail } = require("../lib/errors");
 const { DAY } = require("../lib/utils");
@@ -67,7 +68,7 @@ async function currentUser(req) {
     if (!user) return null;
     const access = await accessIn(user, session.organizationId);
     if (!access) return null; // removed from the team
-    const org = await Organization.findById(session.organizationId).select("name suspended expiresAt agencyOrgId kind onboarded uiLanguage").lean();
+    const org = await Organization.findById(session.organizationId).select("name suspended expiresAt graceDays agencyOrgId kind onboarded uiLanguage").lean();
     const isAdmin = isAdminEmail(user.email);
     const who = {
       sessionId: id, mfaAt: session.mfaAt, mfaPending: !!session.mfaPending,
@@ -89,7 +90,9 @@ async function requireLogin(req, res, next) {
     const who = await currentUser(req);
     if (!who) return res.status(401).json({ error: "Please log in", code: "LOGIN_REQUIRED" });
     if (who.mfaPending) return res.status(401).json({ error: "Enter the code from your authenticator app", code: "MFA_REQUIRED" });
-    if (who.blocked) return res.status(403).json({ error: who.blocked === "expired" ? "Your plan has ended" : "Your account is suspended", code: "ACCOUNT_BLOCKED" });
+    // a plan that ended: only the Billing page still works, so the shop can pay
+    const paying = who.blocked === "expired" && /^\/api\/billing(\/|\?|$)/.test(req.originalUrl.replace(/^\/api\/v1\//, "/api/")) && (req.method === "GET" || /^\/api\/(v1\/)?billing\/payments\/?(\?|$)/.test(req.originalUrl));
+    if (who.blocked && !paying) return res.status(403).json({ error: who.blocked === "expired" ? "Your plan has ended" : "Your account is suspended", code: "ACCOUNT_BLOCKED" });
     Object.assign(req, { user: who.user, org: who.org, perms: who.perms, role: who.role, assetIds: who.assetIds, branchIds: who.branchIds, sessionId: who.sessionId, mfaAt: who.mfaAt, homeOrg: who.homeOrg });
     runTenant(who.org, next, { actor: who.user });
   } catch (e) {
@@ -100,6 +103,7 @@ async function requireLogin(req, res, next) {
 // Only for routes/admin*.js (put it after requireLogin). The Super Admin works across shops.
 function requireAdmin(req, res, next) {
   if (!req.user?.isAdmin) return res.status(403).json({ error: "Super Admin only" });
+  if (!req.user.mfaOn && settings.current().requireAdminMfa) return res.status(403).json({ error: "Super Admins need two-step login: turn it on under Workspace → Security", code: "MFA_SETUP" });
   runSystem(next);
 }
 

@@ -31,7 +31,7 @@ async function sendReminders() {
     if (conv.reminderAt && conv.reminderAt > conv.lastCustomerAt) continue; // already reminded since they last wrote
     const last = conv.messages[conv.messages.length - 1];
     if (!last || last.from !== "ai") continue; // the customer (or the shop) spoke last: nothing to remind
-    if (!shops.has(conv.organizationId)) shops.set(conv.organizationId, await Organization.findById(conv.organizationId).select("ai suspended expiresAt").lean());
+    if (!shops.has(conv.organizationId)) shops.set(conv.organizationId, await Organization.findById(conv.organizationId).select("ai suspended expiresAt graceDays").lean());
     const shop = shops.get(conv.organizationId);
     if (!shop || shop.ai?.enabled === false || shop.ai?.followUp === false || shop.suspended) continue;
     const { text, buttons } = reminderText(conv);

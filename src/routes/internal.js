@@ -14,6 +14,7 @@ const { runSystem, runTenant } = require("../lib/tenant");
 const events = require("../platform/events");
 const { withLock, redis } = require("../platform/queue");
 const { WORKFLOWS, CADENCES } = require("../data/workflows");
+const { blockedReason } = require("../services/account");
 const { N8N } = require("../config");
 const gateway = require("../ai/gateway");
 const { TASKS } = require("../ai/tasks");
@@ -70,7 +71,7 @@ async function tick(cadence) {
   return (await withLock(`tick:${cadence}`, 60000, async () => {
     const keys = WORKFLOWS.filter((w) => w.schedule === cadence).map((w) => w.key);
     const defs = await WorkflowDefinition.find({ key: { $in: keys }, enabled: true }).lean();
-    const orgs = await runSystem(() => Organization.find({ suspended: { $ne: true }, $or: [{ expiresAt: null }, { expiresAt: { $gt: new Date() } }] }).select("_id").lean());
+    const orgs = (await runSystem(() => Organization.find({ suspended: { $ne: true } }).select("suspended expiresAt graceDays").lean())).filter((o) => !blockedReason(o));
     let n = 0;
     for (const o of orgs) for (const d of defs) if (await events.startRun(o._id, d, `timer:${cadence}`, {}, `${d.key}:tick:${period}`)) n++;
     return { started: n, shops: orgs.length, workflows: defs.length };

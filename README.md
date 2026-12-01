@@ -42,19 +42,44 @@ npm run n8n:build                                                   # n8n/Market
 
 Licence of n8n, evidence and the letter to n8n: [docs/N8N_LICENSING_AND_COMPLIANCE.md](docs/N8N_LICENSING_AND_COMPLIANCE.md).
 
-### Demo shop
+### Demo shop and demo Super Admin
 
 ```bash
-npm run seed:demo      # "Rongdhonu Fashion": catalogue, orders, chats, leads, ads, experiments. Safe to run again; prints the logins
+npm run seed:demo      # "Rongdhonu Fashion": catalogue, orders, chats, leads, ads, experiments; the Super Admin portal: 11 customers,
+                       # payments, invoices, alerts. Safe to run again; prints the logins
+npm run seed:demo -- --clear-admin   # takes the portal's demo customers out again
 ```
 
+`superadmin@demo.marketingflow.local` is a Super Admin only when it is in `SUPER_ADMIN_EMAILS` **and** `SANDBOX_MODE=on`.
+
 Only with `SANDBOX_MODE=on`, because its logins have a known password (`DEMO_PASSWORD` changes it). Delete the shop before going live (Super Admin → Customers).
+
+## Super Admin portal
+
+`/admin`, or **Super admin** at the bottom of the side menu (only for `SUPER_ADMIN_EMAILS`; the server checks every call). **My workspace** goes back.
+
+| Page | What |
+|---|---|
+| Dashboard | Customers, subscriptions, Pages, revenue, payments waiting, who ends this week |
+| Customers | Create, filter, open, suspend, activate, end, extend, notify, credits, password link, delete (payments, invoices and the audit log stay) |
+| Subscriptions | Trial, active, grace, expired, suspended; renew, extend, own price, discount, page limit, grace days |
+| Plans & pricing | Plans with limits and features, moving customers, credit balances |
+| Pages | Every Page / Instagram account with token check, ad accounts, WhatsApp numbers, Meta logins |
+| AI usage | Costs (self-hosted, paid, rule-based), models and routes, prompts, **paid-AI lock**, benchmark |
+| Payments | Record, verify, reject, refund. Verifying extends the subscription, gives credits, makes invoice and receipt: together and once |
+| Invoices & receipts | Make, print, mark paid, cancel |
+| Alerts | Expiring, due, expired, payments, broken Pages, AI cost, dead letters; reminders to customers; announcements |
+| Audit logs | Search, filter, before/after, CSV. Rows can't be changed or deleted |
+| System settings | Trial, grace, reminders, invoice details, two-step login for all Super Admins; business types and fields, categories, business models, templates, health, workflows |
+
+A shop pays on Workspace → Billing → **I have paid** (also on the "plan has ended" screen); it works after the Super Admin verified it.
 
 ## Tests
 
 ```bash
 npm test              # lint, paid-AI guard, unit tests
 npm run test:e2e      # live: 28 flows, tenant isolation over every read address (needs SANDBOX_MODE=on, ALLOW_SIGNUP=on)
+npm run test:admin    # live: the Super Admin portal (every address refuses others; payments verified once; audit log)
 npm run test:n8n      # live, ORCHESTRATION_ENGINE=n8n: queue mode, HMAC, all 36 workflows, AI lanes
 npm run test:bullmq   # live, ORCHESTRATION_ENGINE=bullmq: all 36 workflows without n8n, killed worker
 npm run test:resilience   # live: stops the AI server for a moment; cache isolation, model switching, no credits for failures
