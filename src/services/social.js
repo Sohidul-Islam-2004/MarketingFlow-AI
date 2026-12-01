@@ -96,6 +96,15 @@ async function connectWhatsApp(org, { phoneNumberId, wabaId, token }, user) {
 
 /* ---------- organic numbers ---------- */
 const val = (data, name) => Number(data?.data?.find((d) => d.name === name)?.values?.slice(-1)[0]?.value) || 0;
+// How long people watched a video (FR-MKT-ANL-01), in seconds
+async function watchTime(platform, id, token) {
+  if (platform === "Facebook") {
+    const r = await graph(`/${id}/video_insights`, { token, params: { metric: "total_video_views,total_video_view_total_time,total_video_avg_time_watched" } }).catch(() => null);
+    return r ? { videoViews: val(r, "total_video_views"), watchTimeSec: Math.round(val(r, "total_video_view_total_time") / 1000), avgWatchSec: Math.round(val(r, "total_video_avg_time_watched") / 100) / 10 } : {};
+  }
+  const r = await graph(`/${id}/insights`, { token, params: { metric: "views,ig_reels_video_view_total_time,ig_reels_avg_watch_time" } }).catch(() => null);
+  return r ? { videoViews: val(r, "views"), watchTimeSec: Math.round(val(r, "ig_reels_video_view_total_time") / 1000), avgWatchSec: Math.round(val(r, "ig_reels_avg_watch_time") / 100) / 10 } : {};
+}
 async function syncOrganic(org) {
   const day = new Date().toISOString().slice(0, 10);
   const put = (level, metaId, accountId, d, set) => InsightSnapshot.updateOne({ organizationId: org, level, metaId, day: d, breakdown: "" }, { $set: { kind: "organic", accountId, source: "meta", verified: true, syncedAt: new Date(), ...set } }, { upsert: true });
@@ -118,6 +127,7 @@ async function syncOrganic(org) {
         const r = a.platform === "Facebook" ? await graph(`/${t.postId}`, { token, params: { fields: "shares,reactions.summary(total_count).limit(0),comments.summary(total_count).limit(0),insights.metric(post_impressions,post_impressions_unique)" } }).catch(() => null) : await graph(`/${t.postId}/insights`, { token, params: { metric: "reach,likes,comments,shares,saved" } }).catch(() => null);
         if (!r) continue;
         const e = a.platform === "Facebook" ? { reactions: r.reactions?.summary?.total_count || 0, comments: r.comments?.summary?.total_count || 0, shares: r.shares?.count || 0 } : { reactions: val(r, "likes"), comments: val(r, "comments"), shares: val(r, "shares"), saves: val(r, "saved") };
+        if (t.mediaType === "video" || p.format === "reel") Object.assign(e, await watchTime(a.platform, t.postId, token));
         await put("post", t.postId, a.accountId, new Date(p.publishedAt).toISOString().slice(0, 10), { impressions: val(r.insights, "post_impressions"), reach: a.platform === "Facebook" ? val(r.insights, "post_impressions_unique") : val(r, "reach"), engagement: e });
       }
       a.lastSyncAt = new Date();
@@ -129,10 +139,10 @@ async function syncAllOrganic() { for (const org of await runSystem(() => Social
 
 // Lead Ads webhook of a Page (needs leads_retrieval)
 async function subscribeLeads(org, page) {
-  await graph(`/${page.accountId}/subscribed_apps`, { token: decrypt(page.accessToken), method: "POST", body: { subscribed_fields: ["messages", "messaging_postbacks", "message_echoes", "messaging_referrals", "feed", "leadgen"] } });
+  await graph(`/${page.accountId}/subscribed_apps`, { token: decrypt(page.accessToken), method: "POST", body: { subscribed_fields: ["messages", "messaging_postbacks", "message_echoes", "messaging_referrals", "feed", "leadgen", "mention"] } });
 }
 async function leadForms(org, page) {
   return graphAll(`/${page.accountId}/leadgen_forms`, { token: decrypt(page.accessToken), params: { fields: "id,name,status,leads_count,questions", limit: 50 } });
 }
 
-module.exports = { STATES, FIX, stateOf, capabilitiesFor, checkAccount, checkAll, health, saveConnection, connectWhatsApp, syncOrganic, syncAllOrganic, subscribeLeads, leadForms, version: META.GRAPH_VERSION };
+module.exports = { STATES, FIX, stateOf, capabilitiesFor, checkAccount, checkAll, health, saveConnection, connectWhatsApp, syncOrganic, syncAllOrganic, watchTime, subscribeLeads, leadForms, version: META.GRAPH_VERSION };

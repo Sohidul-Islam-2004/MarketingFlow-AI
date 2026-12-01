@@ -10,12 +10,13 @@ const { runSystem, runTenant } = require("../lib/tenant");
 const { emit } = require("../platform/events");
 const { audit } = require("../platform/audit");
 const approvals = require("../platform/approvals");
-const storage = require("../platform/storage");
 const metrics = require("./metrics2");
 const V = require("../ai/validate");
 const gateway = require("../ai/gateway");
 const studio = require("./studio");
 const creative = require("./creative");
+const time = require("../lib/time");
+const meta = require("./adsMeta");
 
 // Objectives of the current Marketing API (one place; Meta's older names are refused)
 const OBJECTIVES = { OUTCOME_SALES: "Sales", OUTCOME_LEADS: "Leads", OUTCOME_TRAFFIC: "Traffic", OUTCOME_AWARENESS: "Awareness", OUTCOME_ENGAGEMENT: "Engagement", OUTCOME_APP_PROMOTION: "App promotion" };
@@ -83,9 +84,11 @@ async function saveCampaign(org, id, b, user) {
 }
 const backToDraft = (org, campaignId) => Campaign.updateOne({ _id: campaignId, organizationId: org, status: "in_review" }, { status: "draft" });
 
+// cities, regions, languages, interests: a Meta id with a name, or only the name (looked up at Meta when it is created)
+const items = (list) => [].concat(list || []).map((x) => (typeof x === "object" && x ? Object.fromEntries(["id", "key", "name", "radius"].filter((k) => x[k]).map((k) => [k, k === "radius" ? Number(x[k]) : String(x[k]).slice(0, 120)])) : { name: String(x).trim().slice(0, 120) })).filter((x) => x.id || x.key || x.name).slice(0, 50);
 function cleanAudience(a = {}) {
   if (studio.SENSITIVE.test(JSON.stringify(a))) throw fail(400, "Targeting must not use sensitive or protected characteristics");
-  return { countries: [].concat(a.countries || ["BD"]).filter(Boolean), cities: [].concat(a.cities || []), ageMin: Math.max(18, Number(a.ageMin) || 18), ageMax: Math.min(65, Number(a.ageMax) || 65), locales: [].concat(a.locales || []), interests: [].concat(a.interests || []).map((i) => (typeof i === "string" ? { name: i } : i)), customAudiences: [].concat(a.customAudiences || []), hypothesis: String(a.hypothesis || "") };
+  return { countries: [].concat(a.countries || ["BD"]).filter(Boolean), cities: items(a.cities), regions: items(a.regions), ageMin: Math.max(18, Number(a.ageMin) || 18), ageMax: Math.min(65, Number(a.ageMax) || 65), locales: items(a.locales), interests: items(a.interests), behaviours: items(a.behaviours), customAudiences: [].concat(a.customAudiences || []).map(String).filter(Boolean), excludedAudiences: [].concat(a.excludedAudiences || []).map(String).filter(Boolean), hypothesis: String(a.hypothesis || "") };
 }
 async function saveAdSet(org, id, b) {
   const c = await Campaign.findOne({ _id: b.campaignId, organizationId: org }).lean();
@@ -112,9 +115,13 @@ async function saveAd(org, id, b) {
   const blocked = checks.filter((x) => x.level === "block");
   if (blocked.length) throw fail(400, `Not allowed: ${blocked.map((x) => `${x.check} (${x.detail})`).join("; ")}`);
   if (b.assetId) { const a = await CreativeAsset.findOne({ _id: b.assetId, organizationId: org }).lean(); const p = a ? creative.publishProblems(a) : ["was not found"]; if (p.length) throw fail(400, `The creative ${p.join(", ")}`); }
-  const set = { adSetId: s._id, campaignId: c._id, name: String(b.name || `${s.name} · ad`).slice(0, 120), pageId: String(b.pageId), instagramId: String(b.instagramId || ""), primaryText: String(b.primaryText || ""), headline: String(b.headline || "").slice(0, 255), description: String(b.description || "").slice(0, 255), cta: b.cta || "LEARN_MORE", destinationUrl: b.destinationUrl || c.landingUrl, assetId: b.assetId || null, variantLabel: String(b.variantLabel || ""), trackingParams: "" };
+  const cards = [].concat(b.cards || []).filter((x) => x && typeof x === "object").slice(0, 10).map((x) => ({ assetId: x.assetId || null, ...(x.imageHash ? { imageHash: String(x.imageHash) } : {}), headline: String(x.headline || "").slice(0, 255), description: String(x.description || "").slice(0, 255), destinationUrl: String(x.destinationUrl || "") }));
+  const kind = { format: b.format || "image", assetId: b.assetId || null, cards: b.format === "carousel" ? cards : [], leadFormId: String(b.leadFormId || "") };
+  await meta.checkFormat(org, kind);
+  if (kind.leadFormId && c.objective !== "OUTCOME_LEADS") throw fail(400, "Lead forms need a campaign with the objective Leads");
+  const set = { adSetId: s._id, campaignId: c._id, name: String(b.name || `${s.name} · ad`).slice(0, 120), pageId: String(b.pageId), instagramId: String(b.instagramId || ""), primaryText: String(b.primaryText || ""), headline: String(b.headline || "").slice(0, 255), description: String(b.description || "").slice(0, 255), cta: b.cta || "LEARN_MORE", destinationUrl: b.destinationUrl || c.landingUrl, ...kind, variantLabel: String(b.variantLabel || ""), trackingParams: "" };
   set.trackingParams = utm(c, set);
-  if (!set.destinationUrl && !["MESSAGE_PAGE", "WHATSAPP_MESSAGE"].includes(set.cta)) throw fail(400, "Write the page the ad opens");
+  if (!set.destinationUrl && !set.leadFormId && !["MESSAGE_PAGE", "WHATSAPP_MESSAGE"].includes(set.cta)) throw fail(400, "Write the page the ad opens");
   await backToDraft(org, c._id);
   const row = id ? await Ad.findOneAndUpdate({ _id: id, organizationId: org, metaId: null }, set, { new: true }).lean() : (await Ad.create({ organizationId: org, ...set })).toObject();
   if (!row) throw fail(400, "This ad is live at Meta and can't change here");
@@ -123,7 +130,7 @@ async function saveAd(org, id, b) {
 async function tree(org, campaignId) {
   const c = await Campaign.findOne({ _id: campaignId, organizationId: org }).lean();
   if (!c) throw fail(404, "Campaign not found");
-  const [sets, ads, account, changes] = await Promise.all([AdSet.find({ organizationId: org, campaignId }).lean(), Ad.find({ organizationId: org, campaignId }).lean(), AdAccount.findOne({ _id: c.adAccountId, organizationId: org }).lean(), CampaignChange.find({ organizationId: org, entityId: { $in: [campaignId] } }).sort({ createdAt: -1 }).limit(50).lean()]);
+  const [sets, ads, account, changes] = await Promise.all([AdSet.find({ organizationId: org, campaignId }).lean(), Ad.find({ organizationId: org, campaignId }).lean(), AdAccount.findOne({ _id: c.adAccountId, organizationId: org }).lean(), (async () => CampaignChange.find({ organizationId: org, entityId: { $in: [campaignId, ...(await AdSet.distinct("_id", { organizationId: org, campaignId })), ...(await Ad.distinct("_id", { organizationId: org, campaignId }))] } }).sort({ createdAt: -1 }).limit(80).lean())()]);
   return { ...c, objectiveName: OBJECTIVES[c.objective], account, plannedSpend: plannedSpend(c), plannedNote: "Planned spend, not guaranteed delivery", adSets: sets.map((s) => ({ ...s, ads: ads.filter((a) => a.adSetId === s._id) })), changes };
 }
 function reviewProblems(t) {
@@ -143,13 +150,7 @@ async function submit(org, campaignId, user) {
   await Campaign.updateOne({ _id: campaignId, organizationId: org }, { status: "in_review" });
   return approvals.request(org, { kind: "campaign_create", refId: campaignId, title: `Create campaign "${t.name}" (paused)`, summary: `${t.objectiveName} · ${t.budgetType} ${t.currency} ${t.budget} · planned ${t.currency} ${t.plannedSpend} · ${t.adSets.length} ad sets, ${t.adSets.reduce((n, s) => n + s.ads.length, 0)} ads`, after: { budget: t.budget, budgetType: t.budgetType, plannedSpend: t.plannedSpend, startAt: t.startAt, endAt: t.endAt, spendCap: t.spendCap }, amount: t.plannedSpend, needs: "ads.approve", by: user, client: !!(await Organization.findById(org).select("agencyOrgId").lean())?.agencyOrgId });
 }
-const minor = (v) => Math.round(Number(v) * 100);
-const placementSpec = (p) => {
-  if (!p || p.automatic || !p.list?.length) return {};
-  const out = { publisher_platforms: [], facebook_positions: [], instagram_positions: [], messenger_positions: [] };
-  for (const x of p.list) { const [pub, ...rest] = x.split("_"); if (!out.publisher_platforms.includes(pub)) out.publisher_platforms.push(pub); const pos = { facebook_reels: "facebook_reels", instagram_reels: "reels", messenger_inbox: "messenger_home" }[x] || rest.join("_"); out[`${pub}_positions`].push(pos); }
-  return Object.fromEntries(Object.entries(out).filter(([, v]) => v.length));
-};
+const minor = meta.minor;
 
 // Creates what is missing at Meta, always PAUSED. Ids are saved after each call, so a retry never makes a second one.
 async function createAtMeta(org, campaignId, by) {
@@ -168,7 +169,7 @@ async function createAtMeta(org, campaignId, by) {
       const budget = s.budget || t.budget, type = s.budget ? s.budgetType : t.budgetType;
       setId = (await post(`${act}/adsets`, {
         name: s.name, campaign_id: metaId, status: "PAUSED", [`${type}_budget`]: minor(budget), billing_event: s.billingEvent, optimization_goal: s.optimisationGoal, bid_strategy: s.bidStrategy,
-        targeting: { geo_locations: { countries: s.audience.countries, ...(s.audience.cities.length ? { cities: s.audience.cities } : {}) }, age_min: s.audience.ageMin, age_max: s.audience.ageMax, ...(s.audience.interests.some((i) => i.id) ? { flexible_spec: [{ interests: s.audience.interests.filter((i) => i.id) }] } : {}), ...(s.audience.customAudiences.length ? { custom_audiences: s.audience.customAudiences.map((id) => ({ id })) } : {}), ...placementSpec(s.placements) },
+        targeting: await meta.targeting(token, s.audience, s.placements), ...(["OFFSITE_CONVERSIONS", "LEAD_GENERATION"].includes(s.optimisationGoal) ? { attribution_spec: meta.attributionSpec(await meta.attribution(org)) } : {}), ...(s.ads.some((a) => a.leadFormId) ? { destination_type: "ON_AD" } : {}), ...(s.bidAmount && s.bidStrategy !== "LOWEST_COST_WITHOUT_CAP" ? { bid_amount: minor(s.bidAmount) } : {}),
         ...(s.startAt ? { start_time: new Date(s.startAt).toISOString() } : {}), ...(s.endAt ? { end_time: new Date(s.endAt).toISOString() } : {}),
         ...(s.optimisationGoal === "OFFSITE_CONVERSIONS" && t.conversionEvent ? { promoted_object: { pixel_id: (await PixelAsset.findOne({ organizationId: org, adAccountId: t.account._id }).lean())?.pixelId, custom_event_type: t.conversionEvent } } : ["LEAD_GENERATION", "CONVERSATIONS", "POST_ENGAGEMENT"].includes(s.optimisationGoal) ? { promoted_object: { page_id: s.ads[0]?.pageId } } : {}),
       })).id;
@@ -178,17 +179,7 @@ async function createAtMeta(org, campaignId, by) {
       if (a.metaId) continue;
       let creativeId = a.creativeMetaId;
       if (!creativeId) {
-        let image_hash;
-        const asset = a.assetId ? await CreativeAsset.findOne({ _id: a.assetId, organizationId: org }).lean() : null;
-        if (asset) {
-          const problems = creative.publishProblems(asset);
-          if (problems.length) throw fail(400, `"${asset.name}" ${problems.join(", ")}`);
-          const r = await post(`${act}/adimages`, { bytes: (await storage.get(asset.file, org)).toString("base64") });
-          image_hash = Object.values(r.images || {})[0]?.hash;
-        }
-        const link = a.destinationUrl || `https://m.me/${a.pageId}`;
-        const tracked = a.trackingParams && /^https/.test(a.destinationUrl || "") ? `${link}${link.includes("?") ? "&" : "?"}${a.trackingParams}` : link;
-        creativeId = (await post(`${act}/adcreatives`, { name: a.name, object_story_spec: { page_id: a.pageId, ...(a.instagramId ? { instagram_user_id: a.instagramId } : {}), link_data: { message: a.primaryText, link: tracked, name: a.headline, description: a.description, ...(image_hash ? { image_hash } : {}), call_to_action: { type: a.cta, value: a.cta === "MESSAGE_PAGE" ? { app_destination: "MESSENGER" } : { link: tracked } } } } })).id;
+        creativeId = await meta.createCreative(org, token, act, a);
         await Ad.updateOne({ _id: a._id, organizationId: org }, { creativeMetaId: creativeId });
       }
       const adId = (await post(`${act}/ads`, { name: a.name, adset_id: setId, creative: { creative_id: creativeId }, status: "PAUSED" })).id;
@@ -221,32 +212,65 @@ async function setStatus(org, campaignId, status, by, mode = "manual") {
   return c.toObject();
 }
 
+// What may change on something live. Everything waits for approval; content of an ad makes a new creative.
+const MODELS = { Campaign, AdSet, Ad };
+const EDITABLE = {
+  Campaign: ["name", "spendCap", "budget", "endAt"],
+  AdSet: ["name", "budget", "startAt", "endAt", "audience", "placements", "bidStrategy", "bidAmount", "status"],
+  Ad: ["name", "status", "primaryText", "headline", "description", "cta", "destinationUrl", "assetId", "format", "cards", "leadFormId"],
+};
 // A change of something live: before/after, then approval (FR-MKT-ADS-08, BUD-03)
 async function proposeChange(org, { entity, entityId, changes, reason = "" }, user) {
-  const model = { Campaign, AdSet }[entity];
+  const model = MODELS[entity];
   const x = model && (await model.findOne({ _id: entityId, organizationId: org }).lean());
   if (!x) throw fail(404, "Not found");
   if (!x.metaId) throw fail(400, "Not at Meta yet: edit the draft");
-  const allowed = { Campaign: ["name", "spendCap"], AdSet: ["name", "budget", "endAt"] }[entity];
-  const after = Object.fromEntries(Object.entries(changes || {}).filter(([k, v]) => allowed.includes(k) && v !== undefined && String(v) !== String(x[k])));
+  const allowed = EDITABLE[entity];
+  const same = (a, b) => (a && typeof a === "object" && !(a instanceof Date) ? JSON.stringify(a) === JSON.stringify(b) : a instanceof Date || b instanceof Date ? +new Date(a || 0) === +new Date(b || 0) : String(a ?? "") === String(b ?? ""));
+  const given = { ...(changes || {}) };
+  if (given.audience !== undefined) { given.audience = cleanAudience({ ...(x.audience || {}), ...given.audience }); const c = await Campaign.findOne({ _id: x.campaignId, organizationId: org }).lean(); if (c.specialCategories.length && (given.audience.ageMin > 18 || given.audience.ageMax < 65)) throw fail(400, "Special ad categories can't use age limits"); }
+  if (given.placements !== undefined) { const list = [].concat(given.placements?.list || given.placements || []).filter((p) => PLACEMENTS.includes(p)); given.placements = { automatic: !list.length, list }; }
+  const after = Object.fromEntries(Object.entries(given).filter(([k, v]) => allowed.includes(k) && v !== undefined && v !== "" && !same(v, x[k])));
   if (!Object.keys(after).length) throw fail(400, `Nothing to change. These can change here: ${allowed.join(", ")}. For the rest use Meta Ads Manager.`);
+  for (const k of ["budget", "spendCap", "bidAmount"]) if (after[k] !== undefined && !(Number(after[k]) > 0)) throw fail(400, `${k}: write an amount`);
+  if (after.status && !["active", "paused"].includes(after.status)) throw fail(400, "Status: active or paused");
+  if (after.cta && !CTAS.includes(after.cta)) throw fail(400, "Choose a button");
+  if (after.startAt && x.startAt && new Date(x.startAt) < new Date()) throw fail(400, "It already started: the start can't change");
+  if (entity === "Ad") {
+    const brand = await studio.brandOf(org, (await Campaign.findOne({ _id: x.campaignId, organizationId: org }).lean())?.brandId);
+    const blocked = studio.checkText([after.primaryText, after.headline, after.description].filter(Boolean).join("\n"), { brand, strictAmounts: false }).filter((y) => y.level === "block");
+    if (blocked.length) throw fail(400, `Not allowed: ${blocked.map((y) => `${y.check} (${y.detail})`).join("; ")}`);
+    await meta.checkFormat(org, { ...x, ...after });
+  }
   const before = Object.fromEntries(Object.keys(after).map((k) => [k, x[k]]));
-  return approvals.request(org, { kind: "ad_change", refId: `${entity}:${entityId}`, title: `Change ${x.name}`, summary: `${Object.keys(after).map((k) => `${k}: ${before[k]} → ${after[k]}`).join(", ")}${reason ? ` · ${reason}` : ""}`, before, after, amount: Number(after.budget || after.spendCap || 0), needs: "ads.approve", by: user });
+  const short = (v) => (v && typeof v === "object" && !(v instanceof Date) ? JSON.stringify(v).slice(0, 120) : v);
+  return approvals.request(org, { kind: "ad_change", refId: `${entity}:${entityId}`, title: `Change ${x.name}`, summary: `${Object.keys(after).map((k) => `${k}: ${short(before[k])} → ${short(after[k])}`).join(", ")}${reason ? ` · ${reason}` : ""}`, before, after, amount: Number(after.budget || after.spendCap || 0), needs: "ads.approve", by: user });
 }
 async function applyChange(org, ref, after, by, extra = {}) {
   const [entity, id] = ref.split(":");
-  const model = { Campaign, AdSet }[entity];
-  const x = await model.findOne({ _id: id, organizationId: org });
+  const x = await MODELS[entity].findOne({ _id: id, organizationId: org });
   const c = entity === "Campaign" ? x : await Campaign.findOne({ _id: x.campaignId, organizationId: org });
-  const token = await tokenFor(org, await accountOf(org, c.adAccountId));
+  const account = await accountOf(org, c.adAccountId), token = await tokenFor(org, account);
+  if (after.status === "active") usable(account);
   const body = {};
+  const before = Object.fromEntries(Object.keys(after).map((k) => [k, x.toObject()[k]]));
+  if (after.status) body.status = after.status.toUpperCase();
+  if (after.audience || after.placements) body.targeting = await meta.targeting(token, after.audience || x.audience, after.placements || x.placements);
+  if (after.bidStrategy) body.bid_strategy = after.bidStrategy;
+  if (after.bidAmount) body.bid_amount = minor(after.bidAmount);
+  if (after.startAt) body.start_time = new Date(after.startAt).toISOString();
+  if (entity === "Ad" && ["primaryText", "headline", "description", "cta", "destinationUrl", "assetId", "format", "cards", "leadFormId"].some((k) => k in after)) {
+    const creativeId = await meta.createCreative(org, token, `/act_${account.accountId}`, { ...x.toObject(), ...after });
+    body.creative = { creative_id: creativeId };
+    x.creativeMetaId = creativeId;
+  }
   if (after.name) body.name = after.name;
   if (after.spendCap) body.spend_cap = minor(after.spendCap);
   if (after.budget) body[`${x.budgetType}_budget`] = minor(after.budget);
-  if (after.endAt) body.end_time = new Date(after.endAt).toISOString();
+  if (after.endAt) body[entity === "Campaign" ? "stop_time" : "end_time"] = new Date(after.endAt).toISOString();
   await graph(`/${x.metaId}`, { token, method: "POST", body });
-  const before = Object.fromEntries(Object.keys(after).map((k) => [k, x[k]]));
   Object.assign(x, after);
+  for (const k of ["audience", "placements", "cards"]) if (k in after) x.markModified(k);
   await x.save();
   await log(org, entity, id, "change", before, after, by, extra);
 }
@@ -260,9 +284,12 @@ approvals.onDecision("ad_change", { approve: (org, a, by) => applyChange(org, a.
 approvals.onDecision("recommendation", { approve: async (org, a, by) => { if (a.after?.status === "PAUSED") await setStatus(org, a.refId, "PAUSED", by, "approval"); else if (a.after?.budget) await applyChange(org, a.before.ref, { budget: a.after.budget }, by, { approvalId: a._id, mode: "approval" }); await Recommendation.updateMany({ organizationId: org, approvalId: a._id }, { status: "applied" }); }, reject: (org, a) => Recommendation.updateMany({ organizationId: org, approvalId: a._id }, { status: "dismissed" }) });
 
 async function rollback(org, changeId, by) {
-  const ch = await CampaignChange.findOne({ _id: changeId, organizationId: org, action: "change", rolledBack: false });
+  const ch = await CampaignChange.findOne({ _id: changeId, organizationId: org, rolledBack: false, $or: [{ action: "change" }, { entity: "Campaign", action: { $in: ["active", "paused"] } }] });
   if (!ch) throw fail(404, "This change can't be undone");
-  await applyChange(org, `${ch.entity}:${ch.entityId}`, ch.before, by, { mode: "rollback" });
+  // a paused campaign that is undone spends money again, so it goes the same way as every activation
+  if (ch.action === "active") await setStatus(org, ch.entityId, "PAUSED", by, "rollback");
+  else if (ch.action === "paused") throw fail(400, "Use \"Ask for activation\": spending money again needs approval");
+  else await applyChange(org, `${ch.entity}:${ch.entityId}`, Object.fromEntries(Object.entries(ch.before || {}).filter(([, v]) => v !== undefined && v !== null && v !== "")), by, { mode: "rollback" });
   ch.rolledBack = true;
   await ch.save();
 }
@@ -270,26 +297,23 @@ async function rollback(org, changeId, by) {
 /* ---------- sync + insights ---------- */
 const action = (list, types) => (list || []).filter((a) => types.includes(a.action_type)).reduce((n, a) => n + Number(a.value), 0);
 const FIELDS = "campaign_id,adset_id,ad_id,campaign_name,spend,impressions,reach,clicks,inline_link_clicks,actions,action_values,account_currency,attribution_setting,date_start";
-async function syncStructure(org, account, token) {
-  const act = `/act_${account.accountId}`;
-  for (const c of await graphAll(`${act}/campaigns`, { token, params: { fields: "id,name,objective,status,effective_status,buying_type,daily_budget,lifetime_budget,spend_cap,start_time,stop_time,special_ad_categories,issues_info", limit: 100 } })) {
-    await Campaign.updateOne({ organizationId: org, metaId: c.id }, { $set: { name: c.name, objective: c.objective, status: String(c.status).toLowerCase(), effectiveStatus: c.effective_status, buyingType: c.buying_type, feedback: (c.issues_info || []).map((i) => i.error_summary).join("; "), ...(c.stop_time ? { endAt: c.stop_time } : {}) }, $setOnInsert: { adAccountId: account._id, source: "meta", currency: account.currency, budgetType: c.lifetime_budget ? "lifetime" : "daily", budget: Number(c.lifetime_budget || c.daily_budget || 0) / 100, startAt: c.start_time || null } }, { upsert: true });
-  }
-}
+const syncStructure = meta.syncStructure;
 async function syncInsights(org, accountId, { since, until } = {}) {
   const account = await accountOf(org, accountId);
   const token = await tokenFor(org, account);
   const from = since || metrics.ymd(Date.now() - 3 * 86400e3), to = until || metrics.ymd(Date.now());
   try {
     await syncStructure(org, account, token);
+    await meta.snapshot(org, account, token).catch((e) => console.warn("ad account snapshot:", e.message));
+    const att = await meta.attribution(org);
     const save = async (rows, level, breakdown) => {
       const local = new Map((await Campaign.find({ organizationId: org, adAccountId: account._id }).select("metaId").lean()).map((c) => [c.metaId, c._id]));
       for (const r of rows) {
         const b = breakdown ? `${breakdown}:${breakdown.split(",").map((k) => r[k]).join("/")}` : "";
-        await InsightSnapshot.updateOne({ organizationId: org, level, metaId: r[`${level}_id`] || account.accountId, day: r.date_start, breakdown: b }, { $set: { campaignId: local.get(r.campaign_id) || r.campaign_id, adSetId: r.adset_id || "", adId: r.ad_id || "", adAccountId: account._id, kind: "paid", spend: Number(r.spend) || 0, impressions: Number(r.impressions) || 0, reach: Number(r.reach) || 0, clicks: Number(r.clicks) || 0, linkClicks: Number(r.inline_link_clicks) || 0, landingViews: action(r.actions, ["landing_page_view"]), leads: action(r.actions, ["lead", "onsite_conversion.lead_grouped"]), purchases: action(r.actions, ["purchase", "omni_purchase"]), conversionValue: action(r.action_values, ["purchase", "omni_purchase"]), currency: r.account_currency, attribution: r.attribution_setting || "default", source: "meta", verified: true, syncedAt: new Date() } }, { upsert: true });
+        await InsightSnapshot.updateOne({ organizationId: org, level, metaId: r[`${level}_id`] || account.accountId, day: r.date_start, breakdown: b }, { $set: { campaignId: local.get(r.campaign_id) || r.campaign_id, adSetId: r.adset_id || "", adId: r.ad_id || "", adAccountId: account._id, kind: "paid", spend: Number(r.spend) || 0, impressions: Number(r.impressions) || 0, reach: Number(r.reach) || 0, clicks: Number(r.clicks) || 0, linkClicks: Number(r.inline_link_clicks) || 0, landingViews: action(r.actions, ["landing_page_view"]), leads: action(r.actions, ["lead", "onsite_conversion.lead_grouped"]), purchases: action(r.actions, ["purchase", "omni_purchase"]), conversionValue: action(r.action_values, ["purchase", "omni_purchase"]), currency: r.account_currency, attribution: meta.windows(att).join("+") || r.attribution_setting || "default", source: "meta", verified: true, syncedAt: new Date() } }, { upsert: true });
       }
     };
-    const range = { time_range: { since: from, until: to }, time_increment: 1, limit: 200 };
+    const range = { time_range: { since: from, until: to }, time_increment: 1, limit: 200, action_attribution_windows: meta.windows(att) };
     await save(await graphAll(`/act_${account.accountId}/insights`, { token, params: { level: "ad", fields: FIELDS, ...range } }, 5000), "ad", "");
     await save(await graphAll(`/act_${account.accountId}/insights`, { token, params: { level: "campaign", fields: FIELDS, breakdowns: "publisher_platform", ...range } }, 2000), "campaign", "publisher_platform");
     await AdAccount.updateOne({ _id: account._id, organizationId: org }, { lastSyncAt: new Date(), lastError: "", state: account.state === "Rate Limited" ? "Connected" : account.state });
@@ -367,6 +391,11 @@ async function detect(org, { days: n = 14, targetCpl = 0 } = {}) {
     const [a] = await metrics.paid(org, { from: now.from, to: mid, campaignId: r.key }), [b] = await metrics.paid(org, { from: mid, to: now.to, campaignId: r.key });
     if (a?.ctr && b?.ctr && b.frequency > 2.5 && b.ctr < a.ctr * 0.75) add("creative_fatigue", `Possible creative fatigue: CTR ${a.ctr}% → ${b.ctr}%, frequency ${b.frequency}`, { ctrBefore: a.ctr, ctrNow: b.ctr, frequency: b.frequency }, { impact: "medium", effort: "medium", risk: "A possibility, not proof", proposed: null });
     if (r.roas >= 3 && r.purchases >= 5) add("best_performer", `Works well: ROAS ${r.roas}`, { roas: r.roas, purchases: r.purchases, spend: r.spend }, { impact: "high", effort: "low", risk: "More budget can lower the ROAS", proposed: { budgetDelta: 20 } });
+    // Too much money for what it brings, but not bad enough to stop it: a smaller budget (FR-MKT-OPT-02)
+    const dear = r.cpl && avg.cpl && rows.length > 1 && r.cpl > avg.cpl * 1.25 && !(cplLimit && r.cpl > cplLimit);
+    if (dear) add("decrease_budget", `Cost per lead ${r.cpl} is ${Math.round((r.cpl / avg.cpl - 1) * 100)}% above your average ${avg.cpl}`, { cpl: r.cpl, average: avg.cpl, spend: r.spend, leads: r.leads }, { impact: "medium", effort: "low", risk: "A smaller budget can also mean fewer leads", proposed: { budgetDelta: -20 } });
+    else if (r.roas != null && r.roas < 1 && r.purchases >= 3 && r.spend > 0) add("decrease_budget", `ROAS ${r.roas}: it brings back less than it costs`, { roas: r.roas, spend: r.spend, value: r.conversionValue }, { impact: "high", effort: "low", risk: "Sales outside the attribution window are not counted", proposed: { budgetDelta: -20 } });
+    else if (b?.frequency > 4 && !(a?.ctr && b?.ctr && b.ctr < a.ctr * 0.75)) add("decrease_budget", `The same people saw it ${b.frequency} times`, { frequency: b.frequency, spend: r.spend }, { impact: "medium", effort: "low", risk: "The audience may be too small for this budget", proposed: { budgetDelta: -20 } });
     if (avg.ctr && r.ctr && r.ctr < avg.ctr * 0.5 && r.impressions > 3000) add("underperforming", `CTR ${r.ctr}% is less than half of your average ${avg.ctr}%`, { ctr: r.ctr, average: avg.ctr }, { impact: "medium", effort: "medium", risk: "Different objectives have different CTR", proposed: { status: "PAUSED" } });
   }
   const out = [], currency = (await metrics.orgInfo(org))?.currency || "BDT";
@@ -381,14 +410,15 @@ async function detect(org, { days: n = 14, targetCpl = 0 } = {}) {
   return out;
 }
 
+const newBudget = (budget, delta) => (delta < 0 ? M.sub(budget, M.percent(budget, -delta)) : M.add(budget, M.percent(budget, delta)));
 // What happens with a finding depends on the campaign's mode (7.9.3). "recommend" changes nothing.
 async function act(org, c, rec) {
   if (!rec.proposed || c.optimisationMode === "recommend") return;
   const set = rec.proposed.budgetDelta ? await AdSet.findOne({ organizationId: org, campaignId: c._id, metaId: { $ne: null }, budget: { $gt: 0 } }).lean() : null;
-  const after = rec.proposed.status ? { status: rec.proposed.status } : set ? { budget: M.add(set.budget, M.percent(set.budget, rec.proposed.budgetDelta)) } : null;
+  const after = rec.proposed.status ? { status: rec.proposed.status } : set ? { budget: newBudget(set.budget, rec.proposed.budgetDelta) } : null;
   if (!after) return;
   const before = { status: c.status, ...(set ? { budget: set.budget, ref: `AdSet:${set._id}` } : {}) };
-  if (c.optimisationMode === "guardrailed" && guardOk(c, rec, set, after)) {
+  if (c.optimisationMode === "guardrailed" && guardOk(c, rec, set, after, new Date(), await time.tzOf(org))) {
     if (after.status) await setStatus(org, c._id, after.status, "guardrailed rule", "guardrail"); else await applyChange(org, `AdSet:${set._id}`, after, "guardrailed rule", { mode: "guardrail" });
     rec.status = "applied";
     await rec.save();
@@ -400,11 +430,11 @@ async function act(org, c, rec) {
   await rec.save();
 }
 // Only bounded changes of allowlisted campaigns, inside the time window, never over the caps (FR-MKT-OPT-04)
-function guardOk(c, rec, set, after, now = new Date()) {
+function guardOk(c, rec, set, after, now = new Date(), tz = time.DEFAULT) {
   const g = c.guardrails || {};
   if (!g.enabled || !g.until || new Date(g.until) < now) return false;
   if (g.kinds?.length && !g.kinds.includes(rec.kind)) return false;
-  const hour = new Date(now.getTime() + 6 * 3600e3).getUTCHours();
+  const hour = time.hour(now, tz);
   if (g.fromHour != null && g.toHour != null && !(hour >= g.fromHour && hour < g.toHour)) return false;
   if (after.budget) {
     if (!g.allowIncrease && after.budget > set.budget) return false;
@@ -420,7 +450,17 @@ async function createAudience(org, b, user) {
   if (!String(b.consentBasis || "").trim()) throw fail(400, "Write the consent basis (why you may use this data)");
   if (studio.SENSITIVE.test(JSON.stringify(b))) throw fail(400, "Audiences must not use sensitive or protected characteristics");
   const row = await AudienceReference.create({ organizationId: org, adAccountId: account._id, name: b.name, kind: b.kind === "custom" ? "custom" : b.kind === "lookalike" ? "lookalike" : "saved", source: b.source || "", consentBasis: b.consentBasis, retentionDays: Math.min(180, Number(b.retentionDays) || 180), spec: b.spec || {}, uploadStatus: "draft", createdBy: user.id });
-  if (row.kind !== "custom") return row.toObject();
+  if (row.kind !== "custom") {
+    // saved and lookalike audiences are made at Meta as well; when Meta refuses, nothing is kept here
+    try {
+      const token = await tokenFor(org, account);
+      if (row.kind === "saved") { row.spec = cleanAudience(b.spec || {}); row.markModified("spec"); await meta.createSaved(org, row, account, token); } else await meta.createLookalike(org, row, account, token, b);
+      await row.save();
+      row.sizeEstimate = row.kind === "saved" ? await meta.estimate(org, account, token, row.spec).catch(() => null) : null;
+      await row.save();
+      return row.toObject();
+    } catch (e) { await AudienceReference.deleteOne({ _id: row._id, organizationId: org }); throw e; }
+  }
   const { segmentMembers, hasConsent } = require("./crm");
   const { Segment } = require("../models");
   const s = await Segment.findOne({ _id: b.segmentId, organizationId: org }).lean();
@@ -455,4 +495,4 @@ async function sendConversion(org, { order, eventName = "Purchase" }) {
 }
 
 const pending = (org) => Approval.countDocuments({ organizationId: org, status: "pending", kind: { $in: ["campaign_create", "campaign_activate", "ad_change", "recommendation"] } });
-module.exports = { OBJECTIVES, GOALS, PLACEMENTS, CTAS, SPECIAL, discover, accountOf, tokenFor, plannedSpend, utm, saveCampaign, saveAdSet, saveAd, tree, reviewProblems, submit, createAtMeta, requestActivation, setStatus, proposeChange, applyChange, rollback, syncInsights, syncAll, pacing, checkBudgets, detect, guardOk, createAudience, sendConversion, pending };
+module.exports = { EDITABLE, newBudget, cleanAudience, usable, OBJECTIVES, GOALS, PLACEMENTS, CTAS, SPECIAL, discover, accountOf, tokenFor, plannedSpend, utm, saveCampaign, saveAdSet, saveAd, tree, reviewProblems, submit, createAtMeta, requestActivation, setStatus, proposeChange, applyChange, rollback, syncInsights, syncAll, pacing, checkBudgets, detect, guardOk, createAudience, sendConversion, pending };

@@ -1,7 +1,7 @@
 // Audit log (SRS 15): who did what, when, on which record. Secrets never reach it.
 const crypto = require("crypto");
 const { AuditLog } = require("../models");
-const { context, runSystem } = require("../lib/tenant");
+const { context, runSystem, runRequest } = require("../lib/tenant");
 
 const HIDE = /pass(word)?|secret|token|apikey|api_key|credential|code|authorization/i;
 function clean(v, depth = 0) {
@@ -20,10 +20,15 @@ async function audit(org, action, { entity = "", entityId = "", summary = "", be
   })).catch((e) => console.warn("audit:", e.message));
 }
 
-// Express: gives every request an id, and writes one row for each successful change
-function auditRequests(req, res, next) {
-  req.requestId = String(req.headers["x-request-id"] || "").slice(0, 64) || crypto.randomUUID();
+// Express, first: every request has an id. It is in the answer, in the audit log and in every log line.
+function requestId(req, res, next) {
+  req.requestId = String(req.headers["x-request-id"] || "").replace(/[^\w.-]/g, "").slice(0, 64) || crypto.randomUUID();
   res.setHeader("X-Request-Id", req.requestId);
+  runRequest(req.requestId, next);
+}
+
+// Express: writes one row for each successful change
+function auditRequests(req, res, next) {
   if (["GET", "HEAD", "OPTIONS"].includes(req.method)) return next();
   const path = req.originalUrl.split("?")[0];
   if (/\/(quote|test|suggest|read|simulate)$/.test(path)) return next();
@@ -37,4 +42,4 @@ function auditRequests(req, res, next) {
   next();
 }
 
-module.exports = { audit, auditRequests, clean };
+module.exports = { audit, auditRequests, requestId, clean };

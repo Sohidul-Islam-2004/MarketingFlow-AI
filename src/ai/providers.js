@@ -57,7 +57,7 @@ function openAiFormat(baseUrl, kind, headers = {}) {
       const msgs = images.length ? messages.map((m, i) => (i === messages.length - 1 ? { ...m, content: [{ type: "text", text: m.content }, ...images.map((url) => ({ type: "image_url", image_url: { url } }))] } : m)) : messages;
       const body = {
         model, messages: msgs, temperature, max_tokens: maxTokens, ...(tools?.length ? { tools } : {}),
-        ...(schema && kind === "vllm" ? { response_format: { type: "json_schema", json_schema: { name: "answer", schema } } } : json || schema ? { response_format: { type: "json_object" } } : {}), ...extra,
+        ...(schema && ["vllm", "llamacpp"].includes(kind) ? { response_format: { type: "json_schema", json_schema: { name: "answer", schema } } } : json || schema ? { response_format: { type: "json_object" } } : {}), ...extra,
       };
       const { json: r, ms } = await http(`${baseUrl}/v1/chat/completions`, body, { timeoutMs, headers });
       const m = r.choices?.[0]?.message || {};

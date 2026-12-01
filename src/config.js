@@ -33,8 +33,12 @@ module.exports = {
   // Public https address of this server (Cloudflare tunnel / your domain). Needed for webhooks and photo/video posts.
   PUBLIC_BASE_URL: (env.PUBLIC_BASE_URL || "").replace(/\/$/, ""),
 
-  // Encrypts Facebook tokens in the database. Never change it after Pages are connected.
+  // Encrypts Facebook tokens in the database. To change it: scripts/rotate-keys.js.
   TOKEN_ENC_KEY: env.TOKEN_ENC_KEY || "",
+  TOKEN_ENC_KEYS_OLD: String(env.TOKEN_ENC_KEYS_OLD || "").split(",").map((k) => k.trim()).filter(Boolean), // only during a key rotation
+
+  // Calls per shop and minute to services outside (NFR-SCALE-03). 0 = no limit.
+  OUTBOUND: { meta: Number(env.OUTBOUND_META ?? 300), whatsapp: Number(env.OUTBOUND_WHATSAPP ?? 120), courier: Number(env.OUTBOUND_COURIER ?? 120), payment: Number(env.OUTBOUND_PAYMENT ?? 120), store: Number(env.OUTBOUND_STORE ?? 240), default: 120 },
 
   META: {
     APP_ID: env.FB_APP_ID,
@@ -55,6 +59,9 @@ module.exports = {
     // SRS AI-BENCH-04 / AC 26: with the gate on, a task uses a model only after its family passed the benchmark;
     // until then it stays on rules, templates or people. Turn it off only to try things out.
     BENCHMARK_GATE: env.AI_BENCHMARK_GATE !== "off",
+    // How long a request waits for its turn at a busy model: somebody in a chat, and everything else
+    CHAT_WAIT_MS: (Number(env.AI_CHAT_WAIT_SECONDS) || 40) * 1000,
+    WAIT_MS: (Number(env.AI_WAIT_SECONDS) || 150) * 1000,
     VOICE_LANGUAGE: env.AI_VOICE_LANGUAGE ?? "bn",
   },
 

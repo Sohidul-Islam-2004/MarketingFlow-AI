@@ -4,6 +4,7 @@
 //   Offer    = "10% off" or "৳100 off" until a date: the AI quotes the sale price and orders use it
 
 import { get, post, put, del } from "../api.js";
+import { show, ymdIn } from "../tz.js";
 import { esc, taka, table, onAction, openModal, toast, options, dateTime, pill, confirmBox, liveSearch, empty, chips, moreMenu, icon } from "../ui.js";
 import { pickPhoto, shrinkPhoto } from "../photo.js";
 import { thumb } from "../mobile/kit.js";
@@ -87,8 +88,8 @@ const variantRow = (v = {}) => `<div class="pf-row variant-row">
 
 /* ---------- offers ---------- */
 const offerText = (o) => (o.kind === "amount" ? `৳${o.value} off` : `${o.value}% off`);
-const untilText = (d) => new Date(d).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Dhaka" });
-const dayValue = (d) => (d ? new Date(new Date(d).getTime() + 6 * 3600e3).toISOString().slice(0, 10) : ""); // Bangladesh date for <input type=date>
+const untilText = (d) => show(d, { day: "numeric", month: "short" });
+const dayValue = (d) => (d ? ymdIn(d) : ""); // for <input type=date>
 
 // The 3 boxes used in the product form and in "Offer for all products"
 const offerFields = (o) => `<div class="offer-row">
@@ -162,6 +163,8 @@ function readPost(text) {
 }
 
 // The photo box at the top of the product form
+// All pictures of a product: the first one is the cover
+const pictureRow = (p) => ((p?.images || []).length > 1 ? p.images.map((u, i) => `<div class="thumb on"><img src="${esc(u)}" alt="" ${i ? `data-action="coverPhoto" data-url="${esc(u)}" title="Make it the cover" style="cursor:pointer"` : ""}><button type="button" class="thumb-x" data-action="removePicture" data-url="${esc(u)}" title="Remove">×</button>${i ? "" : `<span class="n">★</span>`}</div>`).join("") : "");
 const photoBox = (url) => (url ? `<img src="${esc(url)}" alt="">` : `<span>${icon("camera")}</span>`);
 
 // A section that opens on tap; closed it shows a one-line summary
@@ -189,7 +192,8 @@ export function productForm(p, refresh) {
           </div>
         </div></div>
       <div class="row pf-photo-links"><button type="button" class="link" data-action="choosePhoto">${p?.imageUrl ? "Change photo" : "+ Add photo"}</button>
-        <button type="button" class="link danger" data-action="dropPhoto" ${p?.imageUrl ? "" : "hidden"}>Remove photo</button></div>
+        <button type="button" class="link danger" data-action="dropPhoto" ${p?.imageUrl ? "" : "hidden"}>Remove photo</button>${p ? `<button type="button" class="link" data-action="morePhotos">+ More photos</button>` : ""}</div>
+      <div class="thumbs" id="pictures">${pictureRow(p)}</div>
       <label class="switch-row pf-always"><span><b>Always available</b><small>Pre-order or made to order: stock is not counted</small></span>
         <input type="checkbox" class="switch" name="alwaysAvailable" ${p?.alwaysAvailable ? "checked" : ""}></label>
 
@@ -235,6 +239,9 @@ export function productForm(p, refresh) {
   always.onchange = showStock;
   showStock();
   onAction(body, {
+    morePhotos: async () => { const f = await pickPhoto(); if (!f) return; const r = await post(`/api/products/${p._id}/photos`, { image: await shrinkPhoto(f) }); p.images = r.images; p.imageUrl = r.images[0]; body.querySelector("#pictures").innerHTML = pictureRow(p); refresh(); },
+    coverPhoto: async (el) => { const r = await put(`/api/products/${p._id}/photos`, { images: [el.dataset.url, ...p.images.filter((u) => u !== el.dataset.url)] }); p.images = r.images; p.imageUrl = r.images[0]; body.querySelector("#photoBox").innerHTML = photoBox(p.imageUrl); body.querySelector("#pictures").innerHTML = pictureRow(p); refresh(); },
+    removePicture: async (el) => { const r = await put(`/api/products/${p._id}/photos`, { images: p.images.filter((u) => u !== el.dataset.url) }); p.images = r.images; p.imageUrl = r.images[0] || ""; body.querySelector("#photoBox").innerHTML = photoBox(p.imageUrl); body.querySelector("#pictures").innerHTML = pictureRow(p); refresh(); },
     choosePhoto: async () => {
       const file = await pickPhoto();
       if (!file) return;

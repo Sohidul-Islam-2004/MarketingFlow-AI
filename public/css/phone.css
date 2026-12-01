@@ -333,3 +333,8 @@ body:has(.inbox.show-chat) .tabbar { display: none; }
 .pf-sec .variant-row { grid-template-columns: 1fr 1fr 36px !important; }
 .pf-sec .variant-row input[name="vname[]"] { grid-column: 1 / -1; }
 .pf-sec .variant-row + .variant-row { padding-top: 10px; border-top: 1px dashed var(--line); }
+
+.cal-post input[type=checkbox], .cal-add { display: none; }
+.cal-hours .cal-post, .cal-line .cal-post { height: auto; font-size: 11px; padding: 3px 5px; border-left: 4px solid var(--line); }
+.cal-hours { grid-template-columns: 44px repeat(var(--days), minmax(96px, 1fr)); }
+.ad-frame { height: 480px; }

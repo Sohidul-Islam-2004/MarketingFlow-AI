@@ -38,8 +38,11 @@ const STEPS = {
   "accounts.notify": async (org, s) => { if (s.bad?.length) await notify(org, `${s.bad.length} connected accounts need you`, s.bad.map((b) => `${b.name}: ${b.state}`).join(", "), "accounts"); return { told: s.bad?.length || 0 }; },
   "content.plan": async (org, s) => { const b = await models.ContentBrief.findOne({ _id: s.briefId, organizationId: org }).lean(); if (!b) return { stop: true }; const days = b.from && b.to ? Math.max(1, Math.min(60, Math.round((b.to - b.from) / DAY))) : 7; const p = await S("studio").plan(org, { brandId: b.brandId, briefId: b._id, from: b.from, days, goal: b.goal || "sales", platforms: b.platforms.length ? b.platforms : ["Facebook"], language: b.language, productIds: b.productIds }); return { ideas: p.ideas.length }; },
   "content.tasks": async (org, s) => { await notify(org, "Content plan is ready", `${s.ideas} ideas are waiting for your review`, "plan"); return {}; },
-  "content.generate": async (org, s) => { const b = await models.ContentBrief.findOne({ _id: s.briefId, organizationId: org }).lean(); if (!b) return { stop: true }; const out = []; for (const platform of b.platforms.length ? b.platforms : ["Facebook"]) out.push((await S("studio").generate(org, { kind: "caption", brandId: b.brandId, briefId: b._id, productIds: b.productIds, offerId: b.offerId, platform, language: b.language, goal: b.goal, audience: b.audience, cta: b.cta, tone: b.tone, topic: b.title })).id); return { variants: out }; },
-  "creative.variants": async (org, s) => { const b = await models.ContentBrief.findOne({ _id: s.briefId, organizationId: org }).lean(); if (!b?.productIds?.length) return { creatives: 0 }; const r = await S("creative").make(org, { templateKey: "product_focus", presets: ["square"], brandId: b.brandId, productId: b.productIds[0], label: b.title }, { id: "workflow" }); return { creatives: r.length }; },
+  "content.generate": async (org, s) => { const b = await models.ContentBrief.findOne({ _id: s.briefId, organizationId: org }).lean(); if (!b) return { stop: true }; const out = []; for (const platform of b.platforms.length ? b.platforms : ["Facebook"]) out.push((await S("studio").generate(org, { kind: "caption", brandId: b.brandId, briefId: b._id, productIds: b.productIds, offerId: b.offerId, platform, language: b.language, goal: b.goal, audience: b.audience, cta: b.cta, tone: b.tone, topic: b.title })).id);
+    // the ad texts of the same brief: several to test against each other, each one waits for approval
+    const ads = b.productIds.length ? await S("studio").adVariants(org, { brandId: b.brandId, productIds: b.productIds, offerId: b.offerId, language: b.language, goal: b.goal, campaignId: b.campaignId, label: b.title, hypothesis: "different hooks" }, { id: "workflow" }).catch((e) => { console.warn("ad variants:", e.message); return null; }) : null;
+    return { variants: out, adVariants: ads?.variants.length || 0, group: ads?.group || "" }; },
+  "creative.variants": async (org, s) => { const b = await models.ContentBrief.findOne({ _id: s.briefId, organizationId: org }).lean(); if (!b?.productIds?.length) return { creatives: 0 }; let n = 0; for (const templateKey of ["product_focus", "new_arrival"]) n += (await S("creative").make(org, { templateKey, presets: ["square"], brandId: b.brandId, productId: b.productIds[0], label: b.title, campaignId: b.campaignId, group: s.group || b.title, hypothesis: "different designs" }, { id: "workflow" })).length; if (n + (s.adVariants || 0)) await notify(org, "Variants wait for approval", `${b.title}: ${s.adVariants || 0} texts, ${n} designs`, "variants", { push: false }); return { creatives: n }; },
   "approval.route": async (org, s) => { const a = s.approvalId && (await Approval.findOne({ _id: s.approvalId, organizationId: org }).lean()); return { waiting: a?.status === "pending" }; },
   "approval.remind": async (org) => ({ reminded: await approvals.remind(org) }),
   "post.validate": async (org, s) => { const c = await ContentItem.findOne({ _id: s.contentId, organizationId: org }).lean(); if (!c) return { stop: true }; const problems = await S("publisher").checkItem(c); return { problems }; },
@@ -138,16 +141,31 @@ const STEPS = {
     return { sent };
   },
   "retention.run": async (org) => {
-    await S("crm").recountAll(org);
-    const s = await Segment.findOne({ organizationId: org, name: /re-?engage|inactive|win ?back/i }).lean();
-    if (!s) return { sent: 0, note: "Make a segment called \"Win back\" to switch this on" };
+    const crm = S("crm");
+    await crm.recountAll(org);
+    await crm.refreshSegments(org); // who belongs to a segment is counted new every time
+    // every segment with its retention message switched on (a segment called "Win back" always was one)
+    const rows = (await Segment.find({ organizationId: org }).lean()).filter((x) => x.retention?.on || (!x.retention && /re-?engage|inactive|win ?back/i.test(x.name)));
+    if (!rows.length) return { sent: 0, note: "Switch on the retention message of a segment (CRM → Segments)" };
     let sent = 0;
-    for (const c of await S("crm").segmentMembers(org, s.rules, 200)) {
-      if (!c.phone || (await models.OutboundMessage.exists({ organizationId: org, to: c.phone, template: "win_back", createdAt: { $gte: new Date(Date.now() - 60 * DAY) } }))) continue;
-      const m = await notifications.send(org, { channel: "whatsapp", to: c.phone, body: `আপনার জন্য নতুন কালেকশন এসেছে, ${c.name}!`, template: "win_back", params: [c.name], audience: "customer_marketing" });
-      if (m?.status === "queued") sent++;
+    const per = {};
+    for (const s of rows) {
+      const r = { channel: "whatsapp", template: "win_back", text: "আপনার জন্য নতুন কালেকশন এসেছে, {name}!", everyDays: 60, ...(s.retention || {}) };
+      for (const c of await crm.segmentMembers(org, s.rules, 200)) {
+        const to = r.channel === "email" ? c.email : c.phone;
+        if (!to) continue;
+        // not again before everyDays, and at most one retention message of any segment per week
+        const since = (days) => ({ createdAt: { $gte: new Date(Date.now() - days * DAY) } });
+        if (await models.OutboundMessage.exists({ organizationId: org, to, refId: `retention:${s._id}`, ...since(Number(r.everyDays) || 60) })) continue;
+        if (await models.OutboundMessage.exists({ organizationId: org, to, refId: /^retention:/, ...since(7) })) continue;
+        const last = await Order.findOne({ organizationId: org, phone: c.phone || "-" }).sort({ createdAt: -1 }).select("items.name").lean();
+        const data = { name: c.name || "", product: last?.items?.[0]?.name || "", points: c.loyaltyPoints || 0 };
+        const m = await notifications.send(org, { channel: r.channel, to, subject: notifications.fill(r.subject || "For you", data), body: notifications.fill(r.text, data), template: r.channel === "whatsapp" ? r.template : "", params: [data.name], audience: "customer_marketing", refId: `retention:${s._id}` });
+        if (m?.status === "queued") { sent++; per[s.name] = (per[s.name] || 0) + 1; }
+      }
     }
-    return { sent };
+    if (sent) await emit(org, "retention.sent", { sent, segments: per });
+    return { sent, segments: per };
   },
 
   /* ----- AI support (n8n AI Agent) ----- */

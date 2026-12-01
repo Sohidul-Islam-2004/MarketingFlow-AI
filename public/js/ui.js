@@ -1,4 +1,5 @@
-// Small UI helpers shared by every page.
+// Small UI helpers shared by every page. Dates are in the shop's timezone (tz.js).
+import { show, ymdIn, hmIn, todayIn, addDays, toInput } from "./tz.js";
 
 export const $ = (selector, root = document) => root.querySelector(selector);
 export const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -7,22 +8,21 @@ export const $$ = (selector, root = document) => [...root.querySelectorAll(selec
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 export const num = (n) => Number(n || 0).toLocaleString("en-IN");
 export const taka = (n) => "৳" + num(n);
-export const dateTime = (d) => (d ? new Date(d).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
+export const dateTime = (d) => (d ? show(d, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "");
 // Short time for lists: "21:55" today, "Yesterday", "17 Nov"
 export function shortTime(d) {
   if (!d) return "";
-  const x = new Date(d), now = new Date();
-  const sameDay = (a, b) => a.toDateString() === b.toDateString();
-  if (sameDay(x, now)) return x.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-  if (sameDay(x, new Date(now.getTime() - 86400e3))) return "Yesterday";
-  return x.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+  const day = ymdIn(d), today = todayIn();
+  if (day === today) return hmIn(d);
+  if (day === addDays(today, -1)) return "Yesterday";
+  return show(d, { day: "numeric", month: "short" });
 }
-// "Good morning" / "Good afternoon" / "Good evening" (Bangladesh time of day on the person's device)
-export const greeting = () => { const h = new Date().getHours(); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
-export const dateOnly = (d) => (d ? new Date(d).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" }) : "");
-export const ymd = (d) => { const x = new Date(d); return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}-${String(x.getDate()).padStart(2, "0")}`; };
+// "Good morning" / "Good afternoon" / "Good evening" (the shop's time of day)
+export const greeting = () => { const h = Number(hmIn(Date.now()).slice(0, 2)); return h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening"; };
+export const dateOnly = (d) => (d ? show(d, { day: "numeric", month: "short", year: "numeric" }) : "");
+export const ymd = (d) => ymdIn(d);
 // <input type="datetime-local"> value <-> Date
-export const toLocalInput = (d) => (d ? `${ymd(d)}T${String(new Date(d).getHours()).padStart(2, "0")}:${String(new Date(d).getMinutes()).padStart(2, "0")}` : "");
+export const toLocalInput = toInput;
 
 export const pill = (text, color = "grey") => `<span class="pill p-${color}">${esc(text)}</span>`;
 // empty("No orders yet", "They appear here…", `<button …>`)  (the 3rd part is ready-made HTML, e.g. a button)

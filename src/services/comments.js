@@ -98,8 +98,10 @@ async function postPublicReply(org, comment, text) {
   if (personal(text)) throw Object.assign(new Error("A public reply can't hold a phone number, email or order number. Send it as a private message."), { status: 400 });
   if (!isSimulated(comment)) {
     const { token } = await pageToken(org, comment.pageId);
+    // a mention in somebody else's Instagram post has its own address
+    if (comment.kind === "mention" && comment.platform === "Instagram") await graph(`/${comment.accountId}/mentions`, { token, method: "POST", body: { media_id: comment.mediaId, ...(comment.commentId !== comment.mediaId ? { comment_id: comment.commentId } : {}), message: text } });
     // Instagram: /{comment}/replies, Facebook: /{comment}/comments
-    await graph(`/${comment.commentId}/${comment.platform === "Instagram" ? "replies" : "comments"}`, { token, method: "POST", body: { message: text } });
+    else await graph(`/${comment.commentId}/${comment.platform === "Instagram" ? "replies" : "comments"}`, { token, method: "POST", body: { message: text } });
   }
   comment.reply = text;
   comment.replySentAt = new Date();
@@ -112,6 +114,17 @@ async function hideOnFacebook(org, comment, hidden = true) {
   const { token } = await pageToken(org, comment.pageId);
   await graph(`/${comment.commentId}`, { token, method: "POST", body: comment.platform === "Instagram" ? { hide: hidden } : { is_hidden: hidden } });
 }
+
+// A mention is never answered by itself: a person looks at it first
+const handleMention = (org, m) => runTenant(org, async () => {
+  let row;
+  try { row = await Comment.create({ organizationId: org, kind: "mention", platform: m.platform, pageId: m.pageId, commentId: m.commentId, postId: m.postId || null, mediaId: m.mediaId || null, accountId: m.accountId || null, permalink: String(m.permalink || "").slice(0, 500), fromName: m.fromName || "Someone", message: String(m.message || "").slice(0, 2000), status: "needs_human", note: m.isComment ? "mentioned you in a comment" : "mentioned you in a post" }); } catch (e) { if (e.code === 11000) return null; throw e; }
+  row.category = categorize(row.message).category;
+  if (row.category === "spam") row.status = "spam";
+  await row.save();
+  if (row.status !== "spam") { await notify(org, `${row.fromName} mentioned you on ${row.platform}`, row.message.slice(0, 140), "comments"); await emit(org, "mention.received", { commentId: row._id, platform: row.platform }, { id: `mention:${row._id}` }); }
+  return row;
+});
 
 // Called for every new comment (from the webhook or the simulator)
 const handleNewComment = (org, input) => runTenant(org, () => newComment(org, input));
@@ -130,6 +143,7 @@ async function newComment(org, { platform = "Facebook", pageId, commentId, postI
   const { category, note } = categorize(comment.message, settings.blockedWords);
   comment.category = category;
   comment.note = note;
+  if (category !== "other") require("../ai/gateway").ruleAnswer(org, "classify.intent");
 
   if (category === "spam") {
     comment.status = "spam";
@@ -214,4 +228,13 @@ async function sendWaitingReplies() {
   }
 }
 
-module.exports = { applyModel, removeOnPlatform, categorize, templateReply, handleNewComment, sendWaitingReplies, postPublicReply, sendDm, hideOnFacebook, isSimulated };
+// Tell Facebook about a bad comment. Instagram has no such address: the person does it in the app.
+async function report(org, comment, by, reason) {
+  if (!isSimulated(comment) && comment.platform === "Facebook") await graph(`/${comment.commentId}`, { token: (await pageToken(org, comment.pageId)).token, method: "POST", body: { is_hidden: true } }).catch((e) => (comment.error = e.message));
+  comment.actions.push({ action: "report", by, at: new Date(), ref: comment.commentId, note: String(reason || "").slice(0, 200) });
+  comment.status = "spam";
+  comment.note = comment.platform === "Facebook" ? "reported and hidden" : "reported: hide or block the person in the Instagram app too";
+  return comment.save();
+}
+
+module.exports = { handleMention, report, applyModel, removeOnPlatform, categorize, templateReply, handleNewComment, sendWaitingReplies, postPublicReply, sendDm, hideOnFacebook, isSimulated };

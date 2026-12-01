@@ -62,6 +62,41 @@ function ungrounded(text, allowed = []) {
   return [...amountsIn(text), ...percentsIn(text)].filter((n) => n > 0 && !ok.has(n));
 }
 
+// Counts of stock ("5 pcs left", "৩টি আছে") and lengths of time ("3-5 days", "২৪ ঘণ্টা") written in a text (SRS AR-02, AI-GW-06, AC 13)
+const RANGE = "(\\d{1,4})(?:\\s*(?:-|–|—|to|থেকে)\\s*(\\d{1,4}))?";
+const numbersWith = (text, unit) => [...digits(text).matchAll(new RegExp(`${RANGE}\\s*${unit}`, "gi"))].flatMap((m) => [m[1], m[2]]).filter(Boolean).map(Number);
+const stockIn = (text) => [...numbersWith(text, "(?:pcs?\\b|pieces?\\b|units?\\b|in stock|left\\b|available|পিস|(?:টা|টি|খানা)\\s*(?:আছে|বাকি|স্টক|অবশিষ্ট))"), ...[...digits(text).matchAll(/(?:stock(?: is|:)?|স্টকে|only)\s*(\d{1,4})(?!\s*(?:%|taka|tk|টাকা|day|দিন|hour|ঘণ্টা))/gi)].map((m) => Number(m[1]))];
+const daysIn = (text) => numbersWith(text, "(?:business\\s+|working\\s+)?(?:days?\\b|hours?\\b|hrs?\\b|weeks?\\b|months?\\b|years?\\b|din\\b|ghonta|দিন|ঘণ্টা|ঘন্টা|সপ্তাহ|মাস|বছর)");
+const numbersIn = (text) => [...digits(text).replace(/(\d),(?=\d)/g, "$1").matchAll(/\d+(?:\.\d+)?/g)].map((m) => Number(m[0]));
+// Promises a shop may only make when its own facts say so: the topic has to be in the facts
+const POLICIES = [
+  ["free delivery", /free (?:home )?(?:delivery|shipping)|ফ্রি\s*(?:হোম\s*)?ডেলিভারি|delivery free/i, /free|ফ্রি|৳\s?0\b/i],
+  ["refund", /\b(?:full |money )?(?:refund|money[- ]?back)|টাকা ফেরত|রিফান্ড/i, /refund|return|money.?back|ফেরত|রিফান্ড|রিটার্ন/i],
+  ["exchange or return", /\b(?:exchange|return(?:s|ed)?|replac(?:e|ement))\b|এক্সচেঞ্জ|রিটার্ন|বদলে (?:দেব|দিব|দিতে)/i, /exchange|return|replac|ফেরত|এক্সচেঞ্জ|রিটার্ন|বদল/i],
+  ["warranty", /\b(?:warranty|guarantee)|ওয়ারেন্টি|গ্যারান্টি/i, /warrant|guarant|ওয়ারেন্টি|গ্যারান্টি/i],
+  ["cash on delivery", /cash on delivery|\bCOD\b|ক্যাশ অন ডেলিভারি/i, /cash on delivery|\bcod\b|ক্যাশ অন/i],
+  ["instalments", /\bEMI\b|instal?lments?|কিস্তি/i, /emi|instal|কিস্তি/i],
+  ["gift", /\bfree gift|ফ্রি গিফট|উপহার/i, /gift|গিফট|উপহার/i],
+];
+const NEGATIVE = /\b(no|not|don'?t|doesn'?t|isn'?t|can'?t|cannot|without|unfortunately|sorry|check with|ask (?:the|our) team)\b|না\b|নেই|নাই|দুঃখিত|জেনে (?:জানা|নি)|টিম/i;
+// What a text says about stock, days and policies that the facts don't say
+function unsupported(text, facts) {
+  const known = new Set(numbersIn(facts)), out = [];
+  for (const n of new Set(stockIn(text))) if (n > 0 && !known.has(n)) out.push(`stock "${n}" is not in the facts`);
+  for (const n of new Set(daysIn(text))) if (!known.has(n)) out.push(`the time "${n}" is not in the facts`);
+  for (const sentence of String(text || "").split(/(?<=[.!?।])\s+|\n/)) {
+    if (NEGATIVE.test(sentence) || /\?\s*$/.test(sentence)) continue;
+    for (const [name, said, needs] of POLICIES) if (said.test(sentence) && !needs.test(facts)) out.push(`"${name}" is not in the shop's policies`);
+  }
+  return [...new Set(out)];
+}
+// {{return_days}}, {{stock:ID}}, {{price:ID}}… in an answer are filled in by code with the live values. An unknown one is a problem.
+function inject(text, values) {
+  const missing = [];
+  const out = String(text || "").replace(/\{\{\s*([\w:.-]+)\s*\}\}/g, (m, k) => { const v = values[k]; if (v === undefined || v === null || v === "") { missing.push(k); return ""; } return String(v); });
+  return { text: out, missing };
+}
+
 // Money in another currency than the shop's ("$55" for taka). Models like dollars.
 const CURRENCY_SIGNS = { USD: /\$\s*\d|\d\s*(?:usd\b|us\s?dollars?|dollars?\b)|\busd\s*\d/i, EUR: /€|\beuros?\b/i, GBP: /£/, INR: /₹|\brupees?\b/i };
 const wrongCurrency = (text, currency = "BDT") => Object.entries(CURRENCY_SIGNS).filter(([c, re]) => c !== currency && re.test(String(text || ""))).map(([c]) => c);
@@ -97,4 +132,4 @@ function parrots(reply, given) {
   return said.some((x) => x.length >= 12 && (x.includes(r) || (r.includes(x) && x.length > r.length * 0.7)));
 }
 
-module.exports = { parrots, untrusted, INJECTION_RULE, INJECTION_SIGNS, maskPII, parseJSON, checkSchema, detectLanguage, languageOk, amountsIn, percentsIn, ungrounded, wrongCurrency, claimsIn, textsOf };
+module.exports = { parrots, untrusted, INJECTION_RULE, INJECTION_SIGNS, maskPII, parseJSON, checkSchema, detectLanguage, languageOk, amountsIn, percentsIn, stockIn, daysIn, numbersIn, unsupported, inject, ungrounded, wrongCurrency, claimsIn, textsOf };

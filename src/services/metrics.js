@@ -1,14 +1,15 @@
-// Numbers for the Overview page. Days are counted in Bangladesh time.
-const { Order, Conversation, Product, Comment, SocialAccount, Organization } = require("../models");
-const { DAY, dhakaToday, dhakaMidnight } = require("../lib/utils");
+// Numbers for the Overview page. Days are counted in the shop's timezone.
+const { ContentItem, AdAccount, LeadSubmission, Order, Conversation, Message, Product, Comment, SocialAccount, Organization } = require("../models");
+const { DAY } = require("../lib/utils");
+const time = require("../lib/time");
 
 const NOT_COUNTED = ["cancelled"];
 
-function periodRange(period) {
-  const todayStart = dhakaMidnight(dhakaToday()).getTime();
+function periodRange(period, tz) {
+  const day = time.today(tz);
   const days = { today: 1, "7d": 7, "30d": 30 }[period] || 1;
-  const from = new Date(todayStart - (days - 1) * DAY);
-  const to = new Date(todayStart + DAY);
+  const from = time.midnight(time.addDays(day, 1 - days), tz);
+  const to = time.midnight(time.addDays(day, 1), tz);
   return { from, to, prevFrom: new Date(from - days * DAY), prevTo: from };
 }
 
@@ -26,28 +27,23 @@ async function orderTotals(org, from, to) {
 // What the AI did in the period: the value the shop gets from MarketingFlow.
 // Time saved = about 1.5 minutes per chat reply and 1 minute per comment reply a person didn't have to write.
 async function aiWork(org, from, to) {
-  const [convs, comments] = await Promise.all([
-    Conversation.find({ organizationId: org, channel: { $ne: "Simulator" }, updatedAt: { $gte: from } }).select("messages").lean(),
+  const [rows, comments] = await Promise.all([
+    Message.aggregate([{ $match: { organizationId: org, at: { $gte: from, $lt: to }, from: "ai", channel: { $ne: "Simulator" } } }, { $group: { _id: "$conversationId", n: { $sum: 1 } } }]),
     Comment.countDocuments({ organizationId: org, status: "replied", updatedAt: { $gte: from, $lt: to } }),
   ]);
-  let replies = 0, chats = 0;
-  for (const c of convs) {
-    const n = (c.messages || []).filter((m) => m.from === "ai" && new Date(m.at) >= from && new Date(m.at) < to).length;
-    replies += n;
-    if (n) chats++;
-  }
+  const replies = rows.reduce((s, r) => s + r.n, 0), chats = rows.length;
   return { replies, chats, comments, minutesSaved: Math.round(replies * 1.5 + comments) };
 }
 
 // Sales of the last 7 days, one number per day (for the little chart)
-async function last7Days(org) {
-  const todayStart = dhakaMidnight(dhakaToday()).getTime();
-  const from = new Date(todayStart - 6 * DAY);
+async function last7Days(org, tz) {
+  const day0 = time.addDays(time.today(tz), -6);
+  const from = time.midnight(day0, tz);
   const orders = await Order.find({ organizationId: org, createdAt: { $gte: from }, status: { $nin: NOT_COUNTED } }).select("total createdAt").lean();
   return Array.from({ length: 7 }, (_, i) => {
-    const start = todayStart - (6 - i) * DAY;
-    const day = orders.filter((o) => new Date(o.createdAt).getTime() >= start && new Date(o.createdAt).getTime() < start + DAY);
-    return { day: new Date(start + 6 * 3600e3).toISOString().slice(0, 10), revenue: day.reduce((s, o) => s + o.total, 0), orders: day.length };
+    const ymd = time.addDays(day0, i);
+    const day = orders.filter((o) => time.ymd(o.createdAt, tz) === ymd);
+    return { day: ymd, revenue: day.reduce((s, o) => s + o.total, 0), orders: day.length };
   });
 }
 
@@ -61,8 +57,22 @@ async function setupSteps(org, productCount) {
   return { page: !!page, products: productCount > 0, knowledge: !!shop?.ai?.knowledge?.trim(), chat: !!chat };
 }
 
+// The three cards about marketing: how the posts did, what the ads cost, how many leads came
+async function marketingCards(org, r) {
+  const m2 = require("./metrics2");
+  const before = { from: r.prevFrom, to: r.prevTo }, now = { from: r.from, to: r.to };
+  const one = async (p) => { const [[ads], posts, leads, qualified, published] = await Promise.all([m2.paid(org, p), m2.organic(org, p), LeadSubmission.countDocuments({ organizationId: org, createdAt: { $gte: p.from, $lt: p.to } }), LeadSubmission.countDocuments({ organizationId: org, createdAt: { $gte: p.from, $lt: p.to }, $or: [{ intent: "hot" }, { score: { $gte: 60 } }] }), ContentItem.countDocuments({ organizationId: org, publishedAt: { $gte: p.from, $lt: p.to } })]); return { ads, posts: posts[0], leads, qualified, published }; };
+  const [a, b, connected] = await Promise.all([one(now), one(before), AdAccount.exists({ organizationId: org })]);
+  return {
+    content: { published: a.published, reach: a.posts?.reach || 0, reachChange: change(a.posts?.reach || 0, b.posts?.reach || 0), engagementRate: a.posts?.engagementRate ?? null, formula: a.posts?.engagementFormula || "" },
+    spend: { connected: !!connected, total: a.ads?.spend || 0, change: change(a.ads?.spend || 0, b.ads?.spend || 0), cpl: a.ads?.cpl ?? null, roas: a.ads?.roas ?? null },
+    leads: { total: a.leads, change: change(a.leads, b.leads), qualified: a.qualified },
+  };
+}
+
 async function overview(org, period = "today") {
-  const r = periodRange(period);
+  const tz = await time.tzOf(org);
+  const r = periodRange(period, tz);
   const [now, before, toPack, openChats, needsHuman, newComments, products, recent, ai, week, toCall] = await Promise.all([
     orderTotals(org, r.from, r.to),
     orderTotals(org, r.prevFrom, r.prevTo),
@@ -73,9 +83,10 @@ async function overview(org, period = "today") {
     Product.find({ organizationId: org, archived: { $ne: true } }).select("name lowStockAt variants alwaysAvailable").lean(),
     Order.find({ organizationId: org }).sort({ createdAt: -1 }).limit(8).lean(),
     aiWork(org, r.from, r.to),
-    last7Days(org),
+    last7Days(org, tz),
     Order.countDocuments({ organizationId: org, status: "pending" }),
   ]);
+  const marketing = await marketingCards(org, r);
   const lowStock = products.filter((p) => !p.alwaysAvailable && p.variants.reduce((s, v) => s + v.available, 0) <= (p.lowStockAt ?? 5));
   return {
     period,
@@ -84,7 +95,7 @@ async function overview(org, period = "today") {
     todo: { toPack, toCall, needsHuman, newComments, lowStock: lowStock.length },
     openChats,
     lowStock: lowStock.slice(0, 5).map((p) => ({ id: p._id, name: p.name, available: p.variants.reduce((s, v) => s + v.available, 0) })),
-    recentOrders: recent,
+    recentOrders: recent, marketing,
     ai: { ...ai, orders: now.ai },
     week,
   };

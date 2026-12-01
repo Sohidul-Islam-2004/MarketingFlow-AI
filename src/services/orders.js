@@ -10,6 +10,7 @@ const { audit } = require("../platform/audit");
 const stock = require("./stock");
 const messenger = require("./messenger");
 const taxonomy = require("./taxonomy");
+const time = require("../lib/time");
 
 const STATUS_LABEL = { draft: "Draft", pending: "To call", confirmed: "Confirmed", processing: "Processing", packed: "Packed", shipped: "Shipped", partially_fulfilled: "Partly sent", delivered: "Delivered", completed: "Completed", on_hold: "On hold", returned: "Returned", cancelled: "Cancelled" };
 
@@ -56,7 +57,7 @@ async function findDouble(org, phone, lines, hours) {
     .select("orderNo items createdAt").sort({ createdAt: -1 }).lean();
   return recent.find((o) => itemsKey(o.items) === itemsKey(lines)) || null;
 }
-const dhakaTime = (d) => new Date(d).toLocaleString("en-GB", { timeZone: "Asia/Dhaka", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+const localTime = (d, tz) => time.show(d, tz, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
 async function nextOrderNo(org) {
   const c = await Counter.findOneAndUpdate({ _id: `order:${org}` }, { $inc: { seq: 1 } }, { upsert: true, new: true });
@@ -151,7 +152,7 @@ async function createOrder(org, input, by) {
   // Ordered twice? The shop is asked first ("create anyway?"); orders from chats are only marked, the shop sees it on the call
   const double = await findDouble(org, phone, price.lines, rules.duplicateHours);
   if (double && manual && !input.allowDouble) {
-    throw fail(409, `${customerName} (${phone}) already has an order with the same products: #${double.orderNo} (${dhakaTime(double.createdAt)}).`, "DOUBLE_ORDER");
+    throw fail(409, `${customerName} (${phone}) already has an order with the same products: #${double.orderNo} (${localTime(double.createdAt, await time.tzOf(org))}).`, "DOUBLE_ORDER");
   }
 
   const orderNo = await nextOrderNo(org);

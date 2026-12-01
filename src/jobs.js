@@ -32,6 +32,7 @@ const TIMERS = {
   "check tokens": ["sync", 6 * 3600e3, () => require("./routes/meta").checkAllPages()],
   "ads insights": ["sync", 60 * 60e3, () => require("./services/ads").syncAll()],
   "organic insights": ["sync", 6 * 3600e3, () => require("./services/social").syncAllOrganic()],
+  "meta catalogue": ["sync", 2 * 3600e3, () => require("./services/metaCatalogue").syncAll()],
   "website sync": ["sync", 2 * 3600e3, () => require("./services/storeSync").syncAll()],
   "chat photos": ["sync", 6 * 3600e3, () => require("./services/photos").sweepChatPhotos()],
   "knowledge": ["sync", 3600e3, () => require("./services/knowledge").syncDue()],

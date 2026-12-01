@@ -34,7 +34,8 @@ const productSchema = new Schema(
     price: { type: Number, required: true, min: 0 },
     costPrice: { type: Number, default: null },
     description: { type: String, default: "" },
-    imageUrl: { type: String, default: "" },
+    imageUrl: { type: String, default: "" }, // the first picture
+    images: { type: [String], default: [] }, // all pictures, the first one is the cover (product_images)
     lowStockAt: { type: Number, default: 5 },
     info: { type: [{ _id: false, label: String, value: String }], default: [] },
     alwaysAvailable: { type: Boolean, default: false },

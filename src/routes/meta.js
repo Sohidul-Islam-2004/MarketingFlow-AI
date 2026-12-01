@@ -23,8 +23,8 @@ const SCOPES = [
 ].join(",");
 const INSTAGRAM_SCOPES = ["instagram_basic", "instagram_manage_messages", "instagram_manage_comments", "instagram_content_publish"].join(",");
 // Asked for only when the shop presses that button (least privilege, SRS 8.1)
-const EXTRA_SCOPES = { ads: ["ads_read", "ads_management", "pages_manage_ads"], leads: ["leads_retrieval", "pages_manage_ads"], insights: ["read_insights", "instagram_manage_insights"] };
-const WEBHOOK_FIELDS = ["messages", "messaging_postbacks", "message_echoes", "messaging_referrals", "feed"];
+const EXTRA_SCOPES = { catalogue: ["catalog_management", "business_management"], ads: ["ads_read", "ads_management", "pages_manage_ads"], leads: ["leads_retrieval", "pages_manage_ads"], insights: ["read_insights", "instagram_manage_insights"] };
+const WEBHOOK_FIELDS = ["messages", "messaging_postbacks", "message_echoes", "messaging_referrals", "feed", "mention"];
 
 
 // The "state" Facebook sends back tells us which workspace started the login. It is signed with

@@ -1,6 +1,6 @@
 // One customer record for both engines (SRS 9.13, FR-COM-CRM-01): leads, chats and orders meet here.
 // Numbers (lifetime value, repeat, churn) are calculated by the database, never by the AI.
-const { Customer, CustomerIdentity, Order, Conversation, Activity, Segment, FollowUp, ConsentRecord, Feedback, Pipeline, Cart, ReturnRequest, SupportTicket } = require("../models");
+const { Customer, CustomerIdentity, Order, Conversation, Activity, Segment, FollowUp, ConsentRecord, Feedback, Pipeline, Cart, ReturnRequest, SupportTicket, Organization } = require("../models");
 const { fail } = require("../lib/errors");
 const { normalizePhone, isValidPhone, escapeRegex, DAY } = require("../lib/utils");
 const M = require("../lib/money");
@@ -88,13 +88,14 @@ async function merge(org, keepId, dropId, why = "", by = "system") {
 }
 
 // Possible duplicates: similar name and the same district (a list for a person)
-async function duplicates(org) {
+async function duplicates(org, threshold = null) {
+  const limit = threshold ?? (await Organization.findById(org).select("crm").lean())?.crm?.dedupThreshold ?? 0.82; // the shop decides how alike (FR-MKT-LEAD-03)
   const rows = await Customer.find({ organizationId: org, mergedInto: null, name: { $ne: "" } }).select("name phone email district").sort({ updatedAt: -1 }).limit(600).lean();
   const out = [];
   for (let i = 0; i < rows.length && out.length < 50; i++) for (let j = i + 1; j < rows.length; j++) {
     const a = rows[i], b = rows[j];
     if (a.email && a.email === b.email) out.push({ a, b, why: "same email" });
-    else if (a.district === b.district && (!a.phone || !b.phone) && similar(a.name, b.name) > 0.82) out.push({ a, b, why: "similar name" });
+    else if (a.district === b.district && (!a.phone || !b.phone) && similar(a.name, b.name) >= limit) out.push({ a, b, why: "similar name", score: Math.round(similar(a.name, b.name) * 100) });
   }
   return out;
 }
@@ -120,12 +121,16 @@ async function recountAll(org) {
 
 /* ---------- segments ---------- */
 // rules: [{ field, op, value }], all must be true. Only these fields, so no sensitive attribute can be used.
-const FIELDS = ["stage", "source", "tags", "district", "orderCount", "totalSpent", "lastOrderAt", "returns", "churnRisk", "score", "pipelineStage", "priceTier", "language", "loyaltyPoints", "createdAt"];
+const FIELDS = ["repeatDue", "stage", "source", "tags", "district", "orderCount", "totalSpent", "lastOrderAt", "returns", "churnRisk", "score", "pipelineStage", "priceTier", "language", "loyaltyPoints", "firstOrderAt", "createdAt"];
 const OPS = { eq: (v) => v, ne: (v) => ({ $ne: v }), gte: (v) => ({ $gte: v }), lte: (v) => ({ $lte: v }), in: (v) => ({ $in: [].concat(v) }) };
-const DATES = ["lastOrderAt", "createdAt"];
+const DATES = ["lastOrderAt", "firstOrderAt", "createdAt"];
+// How long one customer usually takes between two orders, in days (their own rhythm; null with fewer than two orders)
+const rhythm = (c) => (c.orderCount > 1 && c.firstOrderAt && c.lastOrderAt ? (new Date(c.lastOrderAt) - new Date(c.firstOrderAt)) / DAY / (c.orderCount - 1) : null);
 function segmentQuery(rules) {
   const and = [].concat(rules || []).map((r) => {
     if (!FIELDS.includes(r?.field)) throw fail(400, `Segments can't use "${r?.field}"`);
+    // "time to buy again": the last order is longer ago than the customer's own rhythm × value (0.8 = a little before)
+    if (r.field === "repeatDue") { const k = Math.max(0.1, Number(r.value) || 1); return { orderCount: { $gt: 1 }, $expr: { $gte: [{ $subtract: ["$$NOW", "$lastOrderAt"] }, { $multiply: [{ $divide: [{ $subtract: ["$lastOrderAt", "$firstOrderAt"] }, { $max: [1, { $subtract: ["$orderCount", 1] }] }] }, k] }] } }; }
     if (DATES.includes(r.field)) { const at = new Date(Date.now() - Number(r.value) * DAY); return { [r.field]: r.op === "older_than_days" ? { $lt: at, $ne: null } : { $gte: at } }; }
     if (!OPS[r.op]) throw fail(400, `Unknown comparison ${r.op}`);
     const v = ["orderCount", "totalSpent", "returns", "score", "loyaltyPoints"].includes(r.field) ? Number(r.value) : r.value;
@@ -136,6 +141,7 @@ function segmentQuery(rules) {
 function matchesSegment(c, rules) {
   return (rules || []).every((r) => {
     const v = c[r.field];
+    if (r.field === "repeatDue") { const gap = rhythm(c); return gap != null && (Date.now() - new Date(c.lastOrderAt)) / DAY >= gap * Math.max(0.1, Number(r.value) || 1); }
     if (DATES.includes(r.field)) { const age = v ? (Date.now() - new Date(v)) / DAY : Infinity; return r.op === "older_than_days" ? age > r.value && age < Infinity : age <= r.value; }
     if (Array.isArray(v)) return [].concat(r.value).some((x) => v.includes(x));
     if (r.op === "gte") return Number(v) >= Number(r.value);
@@ -218,4 +224,4 @@ async function answerFeedback(token, { rating, text }) {
   return f;
 }
 
-module.exports = { e164, cleanEmail, similar, upsert, fromOrder, merge, duplicates, recount, recountAll, segmentQuery, matchesSegment, segmentMembers, refreshSegments, SEGMENT_FIELDS: FIELDS, setConsent, hasConsent, OPT_OUT, profile, list, moveStage, askFeedback, answerFeedback };
+module.exports = { rhythm, e164, cleanEmail, similar, upsert, fromOrder, merge, duplicates, recount, recountAll, segmentQuery, matchesSegment, segmentMembers, refreshSegments, SEGMENT_FIELDS: FIELDS, setConsent, hasConsent, OPT_OUT, profile, list, moveStage, askFeedback, answerFeedback };

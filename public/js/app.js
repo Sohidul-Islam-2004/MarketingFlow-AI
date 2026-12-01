@@ -10,6 +10,7 @@ import { applyTheme } from "./theme.js";
 import { startAlerts, drawAlertsBox } from "./alerts.js";
 import { t, setLanguage, language } from "./i18n.js";
 import { enter } from "./motion.js";
+import { setZone } from "./tz.js";
 
 applyTheme(); // the shop's colours (Setup → Look), before anything is drawn
 
@@ -21,8 +22,8 @@ const MENU_ALL = [
   ["inbox", "Inbox", [["inbox", "Chats", "inbox.view"], ["comments", "Comments", "comments.view"], ["support", "Support", "inbox.view"]]],
   ["orders", "Sales", [["orders", "Orders", "orders.view"], ["customers", "Customers", "customers.view"], ["crm", "CRM", "customers.view"]]],
   ["inventory", "Products", [["inventory", "Products", "catalogue.view"], ["catalogue", "Catalogue", "catalogue.view"], ["stock", "Inventory", "inventory.view"]]],
-  ["operations", "Operations", [["fulfilment", "Fulfilment", "fulfilment.view"], ["returns", "Returns", "returns.view"], ["payments", "Payments", "payments.view"], ["risk", "Risk", "risk.view"]]],
-  ["content", "Marketing", [["content", "Posts", "content.view"], ["calendar", "Calendar", "content.view"], ["studio", "Studio", "content.view"], ["library", "Library", "media.view"], ["brand", "Brand", "brand.view"], ["ads", "Ads", "ads.view"]]],
+  ["operations", "Operations", [["ops", "Dashboard", "fulfilment.view"], ["fulfilment", "Fulfilment", "fulfilment.view"], ["returns", "Returns", "returns.view"], ["payments", "Payments", "payments.view"], ["risk", "Risk", "risk.view"]]],
+  ["content", "Marketing", [["content", "Posts", "content.view"], ["calendar", "Calendar", "content.view"], ["studio", "Studio", "content.view"], ["library", "Library", "media.view"], ["variants", "Variants", "media.view"], ["brand", "Brand", "brand.view"], ["ads", "Ads", "ads.view"]]],
   ["analytics", "Analytics", [["analytics", "Analytics", "analytics.view"]]],
   ["setup", "Setup", [["accounts", "Connections", "accounts.view"], ["health", "Health", "accounts.view"], ["onboarding", "Start", "settings.view"], ["knowledge", "Knowledge", "knowledge.view"], ["train", "AI Training", "knowledge.view"], ["settings", "Settings", "settings.view"], ["policies", "Policies", "settings.edit"], ["look", "Look", "settings.view"]]],
   ["platform", "Workspace", [["security", "Security"], ["team", "Team", "users.view"], ["automation", "Automation", "automation.view"], ["billing", "Billing", "billing.view"], ["agency", "Agency", "agency.view"], ["audit", "Audit", "audit.view"]]],
@@ -30,7 +31,7 @@ const MENU_ALL = [
 // Pages that share one file: page -> [file, export]
 const MODULES = {
   approvals: ["platform", "approvals"], knowledge: ["platform", "knowledge"], support: ["platform", "support"], catalogue: ["platform", "catalogue"], automation: ["platform", "automation"], team: ["platform", "team"], agency: ["platform", "agency"], billing: ["platform", "billing"], audit: ["platform", "audit"], onboarding: ["platform", "onboarding"], policies: ["platform", "policies"], security: ["platform", "security"], health: ["platform", "health"],
-  stock: ["operations", "stock"], fulfilment: ["operations", "fulfilment"], returns: ["operations", "returns"], payments: ["operations", "payments"], risk: ["operations", "risk"],
+  ops: ["operations", "dashboard"], variants: ["library", "variants"], stock: ["operations", "stock"], fulfilment: ["operations", "fulfilment"], returns: ["operations", "returns"], payments: ["operations", "payments"], risk: ["operations", "risk"],
   admin: ["admin", "dashboard"], "admin-customers": ["admin", "customers"], "admin-customer": ["admin", "customer"], "admin-subscriptions": ["admin", "subscriptions"], "admin-payments": ["admin", "payments"], "admin-invoices": ["admin", "invoices"], "admin-more": ["admin", "more"],
   "admin-plans": ["adminPlatform", "plans"], "admin-pages": ["adminPlatform", "pages"], "admin-usage": ["adminPlatform", "usage"], "admin-alerts": ["adminPlatform", "alerts"], "admin-audit": ["adminPlatform", "audit"], "admin-settings": ["adminPlatform", "settings"],
 };
@@ -328,9 +329,11 @@ window.addEventListener("hashchange", () => { showPage(); const now = isAdminPag
   if (me.blocked) return showBlocked(me);
   if (me.user.isAdmin) SHOW_ADMIN = true;
   session.me = me;
+  setZone(me.timezone);
   if (me.user.language && me.user.language !== language()) setLanguage(me.user.language);
   document.documentElement.lang = language();
   MENU = MENU_ALL.map(([id, label, pages]) => [id, label, pages.filter(([pid, , p]) => allowed(p) && (pid !== "agency" || me.kind === "agency" || me.role === "owner"))]).filter(([, , pages]) => pages.length);
+  if (me.needsMfa && !/^#?security/.test(location.hash.slice(1))) { location.hash = "security"; setTimeout(() => toast(t("This workspace needs two-step login. Turn it on here."), true), 800); }
   startAlerts();
   $("#auth").classList.add("hidden");
   $("#app").classList.remove("hidden");

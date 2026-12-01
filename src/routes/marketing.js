@@ -16,6 +16,7 @@ const studio = require("../services/studio");
 const creative = require("../services/creative");
 const ads = require("../services/ads");
 const experiments = require("../services/experiments");
+const meta = require("../services/adsMeta");
 const metrics = require("../services/metrics2");
 const reports = require("../services/reports");
 const social = require("../services/social");
@@ -35,7 +36,7 @@ crud(brand, "/pillars", M.ContentPillar, { fields: ["brandId", "name", "kind", "
 crud(brand, "/offers", M.Offer, { fields: ["brandId", "name", "details", "eligibility", "terms", "landingUrl", "startsAt", "endsAt"], required: ["name", "details"], before: (d, req, old) => { if (d.landingUrl) { try { new URL(d.landingUrl); } catch { throw fail(400, "The landing page address is not valid"); } } if (old) d.status = "draft"; } });
 brand.post("/offers/:id/approve", handle(async (req, res) => { need(req, "content.approve"); const o = await M.Offer.findOneAndUpdate(own(req, req.params.id), { status: req.body.approve === false ? "rejected" : "approved", approvedBy: req.user.name }, { new: true }).lean(); if (!o) throw fail(404, "Offer not found"); await audit(req.org, `offer.${o.status}`, { entity: "Offer", entityId: o._id, summary: o.name, actor: req.user }); res.json(o); }));
 crud(brand, "/hashtags", M.HashtagSet, { fields: ["name", "tags", "pillar"], required: ["name"] });
-crud(brand, "/copy-templates", M.CopyTemplate, { fields: ["kind", "name", "text", "language"], required: ["name", "text"] });
+crud(brand, "/copy-templates", M.CopyTemplate, { fields: ["kind", "name", "text", "language", "platform", "goal", "active"], required: ["name", "text"] });
 
 /* ---------- /api/marketing: strategy, briefs, ideas, writer ---------- */
 const marketing = express.Router();
@@ -78,7 +79,7 @@ marketing.post("/variants/:id/draft", handle(async (req, res) => {
 
 /* ---------- /api/creative ---------- */
 const creativeRoutes = express.Router();
-creativeRoutes.get("/presets", handle(async (req, res) => { await creative.ensure(req.org); res.json({ presets: creative.PRESETS, templates: await M.CreativeTemplate.find({ organizationId: req.org }).lean(), limits: creative.LIMITS }); }));
+creativeRoutes.get("/presets", handle(async (req, res) => { await creative.ensure(req.org); res.json({ presets: await creative.presetsOf(req.org), formats: Object.keys(creative.FORMATS), templates: await M.CreativeTemplate.find({ organizationId: req.org }).lean(), limits: creative.LIMITS }); }));
 creativeRoutes.get("/assets", handle(async (req, res) => {
   const q = { organizationId: req.org, archived: req.query.archived === "1" };
   for (const k of ["brandId", "campaignId", "productId", "platform", "approval", "kind"]) if (req.query[k]) q[k] = String(req.query[k]);
@@ -107,19 +108,41 @@ creativeRoutes.post("/assets/:id/approval", handle(async (req, res) => {
   await audit(req.org, `asset.${a.approval}`, { entity: "CreativeAsset", entityId: a._id, summary: a.name, actor: req.user });
   res.json(a);
 }));
+// All versions of one file, newest first (a resized copy is a version too)
+creativeRoutes.get("/assets/:id/versions", handle(async (req, res) => {
+  let root = await M.CreativeAsset.findOne(own(req, req.params.id)).lean();
+  if (!root) throw fail(404, "File not found");
+  for (let i = 0; i < 20 && root.parentId; i++) { const up = await M.CreativeAsset.findOne(own(req, root.parentId)).lean(); if (!up) break; root = up; }
+  const out = [root];
+  for (let level = [root._id], i = 0; level.length && i < 20; i++) { const kids = await M.CreativeAsset.find({ organizationId: req.org, parentId: { $in: level } }).lean(); out.push(...kids); level = kids.map((k) => k._id); }
+  res.json(out.sort((a, b) => b.version - a.version || new Date(b.createdAt) - new Date(a.createdAt)));
+}));
 creativeRoutes.post("/assets/:id/resize", handle(async (req, res) => res.json(await creative.resize(req.org, req.params.id, req.body, req.user))));
 creativeRoutes.get("/assets/:id/file", handle(async (req, res) => { const a = await M.CreativeAsset.findOne(own(req, req.params.id)).lean(); if (!a) throw fail(404, "File not found"); res.setHeader("X-Content-Type-Options", "nosniff"); res.setHeader("Cache-Control", "private, max-age=3600"); res.type(a.mimeType).send(await storage.get(a.file)); }));
 creativeRoutes.post("/make", handle(async (req, res) => res.json(await creative.make(req.org, req.body, req.user))));
-creativeRoutes.get("/variants", handle(async (req, res) => res.json(await M.CreativeVariant.find({ organizationId: req.org }).sort({ createdAt: -1 }).limit(100).lean())));
+creativeRoutes.get("/variants", handle(async (req, res) => res.json(await M.CreativeVariant.find({ organizationId: req.org, ...(["pending", "approved", "rejected"].includes(req.query.approval) ? { approval: req.query.approval } : {}), ...(req.query.campaignId ? { campaignId: String(req.query.campaignId) } : {}) }).sort({ createdAt: -1 }).limit(200).lean())));
+creativeRoutes.post("/variants/:id/decide", handle(async (req, res) => { need(req, "media.approve"); const v = await studio.decideVariant(req.org, req.params.id, { approve: req.body.approve === true, note: req.body.note }, req.user); await audit(req.org, `variant.${v.approval}`, { entity: "CreativeVariant", entityId: v._id, summary: `${v.group} ${v.label}`, actor: req.user }); res.json(v); }));
+creativeRoutes.post("/variants/generate", handle(async (req, res) => { need(req, "ai.use"); res.json(await studio.adVariants(req.org, req.body, req.user)); }));
+crud(creativeRoutes, "/sizes", M.CreativePreset, { fields: ["key", "name", "width", "height", "safeTop", "safeBottom", "format", "active"], required: ["key", "name"], before: (d) => creative.checkPreset(d) });
 crud(creativeRoutes, "/templates", M.CreativeTemplate, { fields: ["key", "name", "svg", "slots"], required: ["key", "name", "svg"], before: (d) => d.svg && creative.checkTemplate(d.svg) });
 
 /* ---------- /api/ads ---------- */
 const adsRoutes = express.Router();
 const inPlan = (name) => handle(async (req, res, next) => { await feature(req, name); next(); });
 adsRoutes.use(inPlan("ads"));
-adsRoutes.get("/options", (req, res) => res.json({ objectives: ads.OBJECTIVES, goals: ads.GOALS, placements: ads.PLACEMENTS, ctas: ads.CTAS, special: ads.SPECIAL }));
+adsRoutes.get("/options", (req, res) => res.json({ editable: ads.EDITABLE, previews: Object.keys(meta.PREVIEW), formats: ["image", "video", "carousel"], objectives: ads.OBJECTIVES, goals: ads.GOALS, placements: ads.PLACEMENTS, ctas: ads.CTAS, special: ads.SPECIAL }));
 adsRoutes.get("/accounts", handle(async (req, res) => res.json((await M.AdAccount.find({ organizationId: req.org }).lean()).filter((a) => !req.assetIds?.length || req.assetIds.includes(a._id)))));
 adsRoutes.put("/accounts/:id", handle(async (req, res) => { need(req, "accounts.edit"); res.json(await M.AdAccount.findOneAndUpdate(own(req, req.params.id), { selected: !!req.body.selected }, { new: true }).lean()); }));
+adsRoutes.get("/accounts/:id/history", handle(async (req, res) => { needAsset(req, req.params.id); res.json(await M.AdAccountSnapshot.find({ organizationId: req.org, adAccountId: req.params.id }).sort({ day: -1 }).limit(120).lean()); }));
+const acct = async (req, id) => { needAsset(req, id); const a = await ads.accountOf(req.org, id); return { a, token: await ads.tokenFor(req.org, a) }; };
+adsRoutes.get("/search", handle(async (req, res) => { const { token } = await acct(req, String(req.query.adAccountId || "")); res.json(await meta.search(token, String(req.query.kind || ""), req.query.q)); }));
+adsRoutes.post("/estimate", handle(async (req, res) => { const { a, token } = await acct(req, String(req.body.adAccountId || "")); res.json(await meta.estimate(req.org, a, token, ads.cleanAudience(req.body.audience || {}))); }));
+adsRoutes.get("/businesses", handle(async (req, res) => { const [rows, accounts, pages] = await Promise.all([M.BusinessPortfolio.find({ organizationId: req.org }).lean(), M.AdAccount.find({ organizationId: req.org }).select("name accountId businessId state selected").lean(), M.SocialAccount.find({ organizationId: req.org }).select("accountName platform businessId").lean()]); res.json(rows.map((b) => ({ ...b, adAccounts: accounts.filter((a) => a.businessId === b.businessId), pages: pages.filter((p) => p.businessId === b.businessId) }))); }));
+adsRoutes.get("/attribution", handle(async (req, res) => res.json(await meta.attribution(req.org))));
+adsRoutes.put("/attribution", handle(async (req, res) => { need(req, "ads.approve"); const r = await meta.saveAttribution(req.org, req.body, req.user); await audit(req.org, "ads.attribution", { entity: "AttributionConfig", entityId: r._id, actor: req.user, after: r }); res.json(r); }));
+adsRoutes.get("/ads/:id/preview", handle(async (req, res) => { const c = await campOf(req, M.Ad, req.params.id); const ad = await M.Ad.findOne(own(req, req.params.id)).lean(); res.json(await meta.preview(req.org, ad, await M.AdAccount.findOne({ _id: c.adAccountId, organizationId: req.org }).lean(), ads.tokenFor, String(req.query.format || ""))); }));
+adsRoutes.post("/accounts/:id/pixels", handle(async (req, res) => { need(req, "accounts.edit"); const { a, token } = await acct(req, req.params.id); res.json({ found: await meta.discoverPixels(req.org, a, token) }); }));
+adsRoutes.post("/pixels/:id/diagnose", handle(async (req, res) => { const p = await M.PixelAsset.findOne(own(req, req.params.id)).select("+capiToken").lean(); if (!p) throw fail(404, "Pixel not found"); const a = p.adAccountId && (await M.AdAccount.findOne({ organizationId: req.org, $or: [{ _id: p.adAccountId }, { accountId: p.adAccountId }] }).lean()); const token = a ? await ads.tokenFor(req.org, a).catch(() => null) : null; res.json(await meta.diagnosePixel(req.org, p, token)); }));
 adsRoutes.post("/accounts/:id/sync", handle(async (req, res) => { needAsset(req, req.params.id); await ads.syncInsights(req.org, req.params.id, req.body); res.json({ ok: true }); }));
 adsRoutes.get("/campaigns", handle(async (req, res) => {
   const q = { organizationId: req.org, ...(req.query.status ? { status: String(req.query.status) } : {}), ...(req.query.adAccountId ? { adAccountId: String(req.query.adAccountId) } : req.assetIds?.length ? { adAccountId: { $in: req.assetIds } } : {}) };
@@ -149,7 +172,7 @@ adsRoutes.post("/campaigns/:id/submit", handle(async (req, res) => { await camp(
 adsRoutes.post("/campaigns/:id/activate", handle(async (req, res) => { await camp(req, req.params.id); res.json(await ads.requestActivation(req.org, req.params.id, req.user)); }));
 adsRoutes.post("/campaigns/:id/pause", handle(async (req, res) => { await camp(req, req.params.id); if (!req.body.confirm) throw fail(409, "Confirm that you want to pause this campaign", "CONFIRM"); res.json(await ads.setStatus(req.org, req.params.id, "PAUSED", req.user.name)); }));
 adsRoutes.post("/campaigns/:id/delete", handle(async (req, res) => { await camp(req, req.params.id); need(req, "ads.approve"); if (req.body.confirm !== "DELETE") throw fail(409, "Type DELETE to confirm", "CONFIRM"); res.json(await ads.setStatus(req.org, req.params.id, "DELETED", req.user.name)); }));
-adsRoutes.post("/changes", handle(async (req, res) => { await (req.body.entity === "AdSet" ? campOf(req, M.AdSet, req.body.entityId) : camp(req, req.body.entityId)); res.json(await ads.proposeChange(req.org, req.body, req.user)); }));
+adsRoutes.post("/changes", handle(async (req, res) => { await (req.body.entity === "AdSet" ? campOf(req, M.AdSet, req.body.entityId) : req.body.entity === "Ad" ? campOf(req, M.Ad, req.body.entityId) : camp(req, req.body.entityId)); res.json(await ads.proposeChange(req.org, req.body, req.user)); }));
 adsRoutes.post("/changes/:id/rollback", handle(async (req, res) => { need(req, "ads.approve"); await ads.rollback(req.org, req.params.id, req.user.name); res.json({ ok: true }); }));
 adsRoutes.get("/recommendations", handle(async (req, res) => res.json(await M.Recommendation.find({ organizationId: req.org, ...(req.query.all ? {} : { status: "open" }) }).sort({ createdAt: -1 }).limit(100).lean())));
 adsRoutes.post("/recommendations/detect", handle(async (req, res) => res.json(await ads.detect(req.org, { days: Number(req.body.days) || 14, targetCpl: Number(req.body.targetCpl) || 0 }))));
@@ -161,7 +184,7 @@ adsRoutes.post("/recommendations/:id/:action", handle(async (req, res) => {
   const c = await camp(req, r.entityId);
   const set = r.proposed.budgetDelta ? await M.AdSet.findOne({ organizationId: req.org, campaignId: c._id, metaId: { $ne: null }, budget: { $gt: 0 } }).lean() : null;
   if (r.proposed.budgetDelta && !set) throw fail(400, "The budget of this campaign is not on an ad set: change it in Meta Ads Manager");
-  const after = set ? { budget: Math.round(set.budget * (1 + r.proposed.budgetDelta / 100) * 100) / 100 } : { status: r.proposed.status };
+  const after = set ? { budget: ads.newBudget(set.budget, r.proposed.budgetDelta) } : { status: r.proposed.status };
   const a = await approvals.request(req.org, { kind: "recommendation", refId: c._id, title: r.title, summary: r.risk, before: { status: c.status, ...(set ? { budget: set.budget, ref: `AdSet:${set._id}` } : {}) }, after, amount: after.budget || 0, needs: "ads.approve", by: req.user });
   Object.assign(r, { status: "in_review", approvalId: a._id }); await r.save();
   res.json(r);
@@ -182,17 +205,43 @@ budget.post("/check", handle(async (req, res) => res.json(await ads.checkBudgets
 const exp = express.Router();
 exp.use(inPlan("experiments"));
 crud(exp, "/", M.Experiment, { fields: ["name", "hypothesis", "objective", "kind", "metric", "splitMethod", "variants", "minSample", "startAt", "endAt", "native", "learnings"], required: ["name"], before: (d, req, old) => { if (old?.status === "finished" && !("learnings" in d)) throw fail(400, "Finished experiments can't change"); if (d.metric && !experiments.METRIC[d.metric]) throw fail(400, "Unknown metric"); if (d.learnings && old && !old.result) throw fail(400, "Evaluate it first"); if ("learnings" in d) need(req, "content.approve"); } });
-exp.post("/:id/start", handle(async (req, res) => res.json(await experiments.start(req.org, req.params.id))));
+exp.post("/:id/start", handle(async (req, res) => { const e = await M.Experiment.findOne(own(req, req.params.id)).lean(); if (e?.native) need(req, "ads.approve"); res.json(await experiments.start(req.org, req.params.id)); }));
+exp.get("/:id/warnings", handle(async (req, res) => { const e = await M.Experiment.findOne(own(req, req.params.id)).lean(); if (!e) throw fail(404, "Experiment not found"); res.json(await experiments.warnings(req.org, e)); }));
 exp.post("/:id/evaluate", handle(async (req, res) => res.json(await experiments.evaluate(req.org, req.params.id))));
 
 /* ---------- /api/analytics ---------- */
 const analytics = express.Router();
+// Brand, Page, Instagram, ad account, campaign, pillar and post (FR-MKT-ANL-04) -> what the numbers are taken from.
+// f = paid numbers, o = organic numbers
+async function analyticsFilter(req) {
+  const q = req.query, f = {}, o = {}, applied = {};
+  for (const k of ["brandId", "accountId", "adAccountId", "campaignId", "pillarId", "contentId"]) if (q[k]) applied[k] = String(q[k]);
+  if (applied.adAccountId) { needAsset(req, applied.adAccountId); f.adAccountId = applied.adAccountId; }
+  if (applied.campaignId) f.campaignId = applied.campaignId;
+  else if (applied.brandId) f.campaignIds = await M.Campaign.distinct("_id", { organizationId: req.org, brandId: applied.brandId });
+  if (applied.accountId) { needAsset(req, applied.accountId); const a = await M.SocialAccount.findOne({ organizationId: req.org, $or: [{ _id: applied.accountId }, { accountId: applied.accountId }] }).select("accountId").lean(); o.accountId = a?.accountId || applied.accountId; }
+  const posts = {};
+  if (applied.contentId) posts._id = applied.contentId;
+  if (applied.pillarId) posts.pillarId = applied.pillarId;
+  if (applied.brandId) posts.brandId = applied.brandId;
+  if (applied.campaignId) posts.campaignId = applied.campaignId;
+  if (Object.keys(posts).length) o.objectIds = await M.ContentItem.distinct("targets.postId", { organizationId: req.org, ...posts, "targets.postId": { $ne: null } });
+  // a post or a pillar has no paid numbers of its own unless it belongs to a campaign
+  if ((applied.contentId || applied.pillarId) && !f.campaignId) { const ids = await M.ContentItem.distinct("campaignId", { organizationId: req.org, ...posts, campaignId: { $ne: null } }); f.campaignIds = f.campaignIds ? f.campaignIds.filter((x) => ids.includes(x)) : ids; }
+  return { f, o, applied };
+}
+analytics.get("/filters", handle(async (req, res) => {
+  const own = { organizationId: req.org };
+  const [brands, accounts, adAccounts, campaigns, pillars, posts] = await Promise.all([M.Brand.find(own).select("name").lean(), M.SocialAccount.find({ ...own, platform: { $in: ["Facebook", "Instagram"] } }).select("accountName platform").lean(), M.AdAccount.find(own).select("name").lean(), M.Campaign.find({ ...own, status: { $ne: "deleted" } }).select("name").sort({ updatedAt: -1 }).limit(150).lean(), M.ContentPillar.find(own).select("name").lean(), M.ContentItem.find({ ...own, "targets.postId": { $ne: null } }).select("title text publishedAt").sort({ publishedAt: -1 }).limit(100).lean()]);
+  const mine = (list) => list.filter((x) => !req.assetIds?.length || req.assetIds.includes(x._id));
+  res.json({ brands, pages: mine(accounts).filter((a) => a.platform === "Facebook"), instagram: mine(accounts).filter((a) => a.platform === "Instagram"), adAccounts: mine(adAccounts), campaigns, pillars, posts: posts.map((x) => ({ _id: x._id, name: x.title || x.text.slice(0, 50) })) });
+}));
 analytics.get("/", handle(async (req, res) => {
-  const p = range(req.query), f = { campaignId: req.query.campaignId, adAccountId: req.query.adAccountId };
-  const [paid, paidDays, campaigns, creatives, organic, organicDays, sales, customers, profit, attributed, definitions] = await Promise.all([metrics.compare(metrics.paid, req.org, { ...p, ...f }), metrics.paid(req.org, { ...p, ...f, groupBy: "day" }), metrics.paid(req.org, { ...p, ...f, groupBy: "campaignId" }), metrics.paid(req.org, { ...p, ...f, groupBy: "adId" }), metrics.organic(req.org, { ...p, accountId: req.query.accountId }), metrics.organic(req.org, { ...p, accountId: req.query.accountId, groupBy: "day" }), metrics.compare(metrics.sales, req.org, p), metrics.customers(req.org, p), metrics.profitability(req.org, p), metrics.attributed(req.org, p), M.MetricDefinition.find().lean()]);
+  const p = range(req.query), { f, o, applied } = await analyticsFilter(req);
+  const [paid, paidDays, campaigns, creatives, organic, organicDays, sales, customers, profit, attributed, definitions] = await Promise.all([metrics.compare(metrics.paid, req.org, { ...p, ...f }), metrics.paid(req.org, { ...p, ...f, groupBy: "day" }), metrics.paid(req.org, { ...p, ...f, groupBy: "campaignId" }), metrics.paid(req.org, { ...p, ...f, groupBy: "adId" }), metrics.organic(req.org, { ...p, ...o }), metrics.organic(req.org, { ...p, ...o, groupBy: "day" }), metrics.compare(metrics.sales, req.org, p), metrics.customers(req.org, p), metrics.profitability(req.org, p), metrics.attributed(req.org, p), M.MetricDefinition.find().lean()]);
   const names = new Map((await M.Campaign.find({ organizationId: req.org }).select("name").lean()).map((c) => [c._id, c.name]));
   const flat = { ...(paid.now[0] || {}), revenue: sales.now.revenue, orders: sales.now.orders, leads: customers.leads };
-  res.json({ period: p, paid: { now: paid.now[0] || null, before: paid.before[0] || null, days: paidDays, campaigns: campaigns.map((c) => ({ ...c, name: names.get(c.key) || c.key })), creatives: creatives.slice(0, 20) }, organic: { now: organic[0] || null, days: organicDays }, sales, customers, profit, crmAttributed: attributed, targets: await metrics.targets(req.org, flat), anomalies: [...metrics.anomalies(paidDays, ["spend", "clicks", "leads"]), ...metrics.anomalies(sales.now.days, ["orders", "revenue"])], definitions, labels: { paid: "Reported by Meta, in its attribution window", crm: "From your own orders and leads", freshness: paid.now[0]?.syncedAt || null } });
+  res.json({ period: p, filter: applied, paid: { now: paid.now[0] || null, before: paid.before[0] || null, days: paidDays, campaigns: campaigns.map((c) => ({ ...c, name: names.get(c.key) || c.key })), creatives: creatives.slice(0, 20) }, organic: { now: organic[0] || null, days: organicDays }, sales, customers, profit, crmAttributed: attributed, targets: await metrics.targets(req.org, flat), anomalies: [...metrics.anomalies(paidDays, ["spend", "clicks", "leads"]), ...metrics.anomalies(sales.now.days, ["orders", "revenue"])], definitions, labels: { paid: "Reported by Meta, in its attribution window", crm: "From your own orders and leads", freshness: paid.now[0]?.syncedAt || null } });
 }));
 analytics.get("/reports", handle(async (req, res) => res.json(await M.Report.find({ organizationId: req.org }).select("-data").sort({ createdAt: -1 }).limit(60).lean())));
 analytics.post("/reports", handle(async (req, res) => res.json(await reports.create(req.org, req.body, req.user))));

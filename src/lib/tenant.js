@@ -11,15 +11,17 @@ const { fail } = require("./errors");
 const als = new AsyncLocalStorage();
 // Mongoose queries are lazy: if fn returns a query (a thenable), it has to be started inside the context
 const settle = (fn) => () => { const r = fn(); return r && typeof r.exec === "function" && typeof r.then === "function" ? r.exec() : r; };
-const runTenant = (org, fn, extra = {}) => als.run({ org: String(org), ...extra }, settle(fn));
-const runSystem = (fn) => als.run({ system: true, actor: als.getStore()?.actor }, settle(fn));
+const kept = () => { const s = als.getStore(); return s?.requestId ? { requestId: s.requestId } : {}; }; // the request's id stays in every log line
+const runTenant = (org, fn, extra = {}) => als.run({ org: String(org), ...kept(), ...extra }, settle(fn));
+const runSystem = (fn) => als.run({ system: true, actor: als.getStore()?.actor, ...kept() }, settle(fn));
+const runRequest = (requestId, fn) => als.run({ requestId }, fn);
 const context = () => als.getStore() || null;
 const currentOrg = () => als.getStore()?.org || null;
 
 // Express: the public routes that find the shop themselves (webhooks, login, website chat…)
-const systemRoute = (req, res, next) => als.run({ system: true }, next);
+const systemRoute = (req, res, next) => als.run({ system: true, ...kept() }, next);
 // After multer (its callbacks can lose the context)
-const tenantRoute = (req, res, next) => als.run({ org: req.org, actor: req.user }, next);
+const tenantRoute = (req, res, next) => als.run({ org: req.org, actor: req.user, requestId: req.requestId }, next);
 
 const QUERY_OPS = ["find", "findOne", "findOneAndUpdate", "findOneAndDelete", "findOneAndReplace", "updateOne", "updateMany", "deleteOne", "deleteMany", "countDocuments", "distinct", "replaceOne"];
 
@@ -54,6 +56,17 @@ function tenantPlugin(schema) {
     if (!this.organizationId) this.organizationId = ctx.org;
     else if (String(this.organizationId) !== ctx.org) throw fail(403, "Not allowed: this belongs to another workspace");
   });
+  // a bulk write names the shop in every row, or it is refused
+  schema.pre("bulkWrite", function scopeBulk(next, ops) {
+    const ctx = als.getStore();
+    for (const op of ops || []) {
+      const x = op.updateOne || op.updateMany || op.deleteOne || op.deleteMany || op.replaceOne, asked = x ? x.filter?.organizationId : op.insertOne?.document?.organizationId;
+      if (ctx?.system && !ctx.org) continue;
+      if (typeof asked !== "string") return next(new Error("Unscoped bulk write: add organizationId to every row"));
+      if (ctx?.org && asked !== ctx.org) return next(fail(403, "Not allowed: this belongs to another workspace"));
+    }
+    next();
+  });
   schema.pre("insertMany", function scopeInsert(next, docs) {
     const ctx = als.getStore();
     if (ctx?.org) for (const d of [].concat(docs)) {
@@ -64,4 +77,4 @@ function tenantPlugin(schema) {
   });
 }
 
-module.exports = { runTenant, runSystem, context, currentOrg, systemRoute, tenantRoute, tenantPlugin };
+module.exports = { runTenant, runSystem, runRequest, context, currentOrg, systemRoute, tenantRoute, tenantPlugin };

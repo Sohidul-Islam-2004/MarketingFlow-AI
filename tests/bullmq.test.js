@@ -1,6 +1,6 @@
 // The stack WITHOUT n8n (SRS WF-LIC-01): all 36 workflows on the backend's own BullMQ driver.   npm run test:bullmq
 // Needs ORCHESTRATION_ENGINE=bullmq (the default), no n8n container of this stack, SANDBOX_MODE=on and ALLOW_SIGNUP=on.
-const { test, before } = require("node:test");
+const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("child_process");
 const { WORKFLOWS } = require("../src/data/workflows");
@@ -10,6 +10,7 @@ const inWorker = (js) => docker("exec", "mf2-worker", "node", "-e", `require("./
 const s = shop("Bull");
 
 before(() => s.start());
+after(() => s.stop());
 
 test("n8n is not there and not used", async () => {
   assert.equal((await s.call("GET", "/api/automation")).engine, "bullmq");
@@ -73,7 +74,8 @@ test("lost jobs and forgotten runs are found again", async () => {
   for (const id of ids) assert.equal((await s.finished(id, 30000)).status, "succeeded");
 });
 
-test("the worker is killed in the middle of a step: the workflow still finishes", async () => {
+test("the worker is killed in the middle of a step: the workflow still finishes", async (t) => {
+  t.after(require("./cleanup").openGate("content\\.")); // a step that takes long enough: the model writes
   const p = await s.call("POST", "/api/products", { name: `Cap ${s.run}`, price: 300, stock: 5 });
   const brief = await s.call("POST", "/api/marketing/briefs", { title: `Kill ${s.run}`, goal: "sales", platforms: ["Facebook", "Instagram"], language: "en", productIds: [p._id] });
   const { _id } = await s.call("POST", "/api/automation/run/WF-MKT-003", { payload: { briefId: brief._id } });

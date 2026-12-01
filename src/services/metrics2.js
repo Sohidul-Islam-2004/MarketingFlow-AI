@@ -3,6 +3,7 @@
 const { InsightSnapshot, Order, Customer, LeadSubmission, KpiTarget, Organization } = require("../models");
 const M = require("../lib/money");
 const { DAY } = require("../lib/utils");
+const time = require("../lib/time");
 
 const ratio = (a, b, d = 2) => (b ? Math.round((a / b) * 10 ** d) / 10 ** d : null);
 // null = can't be calculated (no impressions, no spend…), never a made-up 0
@@ -15,29 +16,40 @@ const SUM = { spend: { $sum: "$spend" }, impressions: { $sum: "$impressions" }, 
 const ymd = (d) => new Date(d).toISOString().slice(0, 10);
 
 // groupBy: campaignId | adId | adSetId | day | adAccountId | null
-async function paid(org, { from, to, groupBy = null, campaignId, adAccountId, level = "ad", breakdown = "" }) {
+async function paid(org, { from, to, groupBy = null, campaignId, campaignIds, adAccountId, level = "ad", breakdown = "" }) {
   const match = { organizationId: org, kind: "paid", level, day: { $gte: ymd(from), $lte: ymd(to) }, verified: true, breakdown: breakdown ? new RegExp(`^${breakdown}:`) : "" };
-  if (campaignId) match.campaignId = campaignId;
+  if (campaignId) match.campaignId = campaignId; else if (campaignIds) match.campaignId = { $in: campaignIds };
   if (adAccountId) match.adAccountId = adAccountId;
   const rows = await InsightSnapshot.aggregate([{ $match: match }, { $group: { _id: groupBy ? `$${groupBy}` : null, ...SUM, currency: { $first: "$currency" }, attribution: { $first: "$attribution" } } }, { $sort: groupBy === "day" ? { _id: 1 } : { spend: -1 } }]);
   return rows.map((r) => withMetrics({ key: r._id, ...r, days: r.days.length, spend: M.add(r.spend), conversionValue: M.add(r.conversionValue) }));
 }
 
-async function organic(org, { from, to, groupBy = null, accountId }) {
+// What counts as engagement is the shop's decision
+const ENGAGEMENT_PARTS = ["reactions", "comments", "shares", "saves", "videoViews", "websiteClicks", "profileVisits"];
+const ENGAGEMENT_PER = ["reach", "impressions", "followers"];
+async function engagementOf(org) {
+  const e = (await Organization.findById(org).select("analytics").lean())?.analytics?.engagement || {};
+  const parts = [].concat(e.parts || []).filter((x) => ENGAGEMENT_PARTS.includes(x));
+  return { parts: parts.length ? parts : ENGAGEMENT_PARTS.slice(0, 4), per: ENGAGEMENT_PER.includes(e.per) ? e.per : "reach" };
+}
+async function organic(org, { from, to, groupBy = null, accountId, accountIds, objectIds }) {
   const match = { organizationId: org, kind: "organic", day: { $gte: ymd(from), $lte: ymd(to) } };
-  if (accountId) match.accountId = accountId;
+  if (accountId) match.accountId = accountId; else if (accountIds) match.accountId = { $in: accountIds };
+  if (objectIds) match.metaId = { $in: objectIds };
+  const formula = await engagementOf(org), text = `(${formula.parts.join(" + ")}) / ${formula.per} × 100`;
   const E = (k) => ({ $sum: { $ifNull: [`$engagement.${k}`, 0] } });
-  const rows = await InsightSnapshot.aggregate([{ $match: match }, { $group: { _id: groupBy ? `$${groupBy}` : null, impressions: { $sum: "$impressions" }, reach: { $sum: "$reach" }, reactions: E("reactions"), comments: E("comments"), shares: E("shares"), saves: E("saves"), followers: E("followers"), videoViews: E("videoViews"), profileVisits: E("profileVisits"), websiteClicks: E("websiteClicks"), posts: { $sum: { $cond: [{ $eq: ["$level", "post"] }, 1, 0] } }, syncedAt: { $max: "$syncedAt" } } }, { $sort: { _id: 1 } }]);
-  return rows.map((r) => ({ key: r._id, ...r, engagementRate: ratio((r.reactions + r.comments + r.shares + r.saves) * 100, r.reach), engagementFormula: "(reactions + comments + shares + saves) / reach × 100" }));
+  const rows = await InsightSnapshot.aggregate([{ $match: match }, { $group: { _id: groupBy ? `$${groupBy}` : null, impressions: { $sum: "$impressions" }, reach: { $sum: "$reach" }, reactions: E("reactions"), comments: E("comments"), shares: E("shares"), saves: E("saves"), followers: E("followers"), videoViews: E("videoViews"), profileVisits: E("profileVisits"), websiteClicks: E("websiteClicks"), watchTime: E("watchTimeSec"), posts: { $sum: { $cond: [{ $eq: ["$level", "post"] }, 1, 0] } }, syncedAt: { $max: "$syncedAt" } } }, { $sort: { _id: 1 } }]);
+  return rows.map((r) => ({ key: r._id, ...r, engagementRate: ratio(formula.parts.reduce((s, k) => s + (r[k] || 0), 0) * 100, r[formula.per]), avgWatchSec: ratio(r.watchTime, r.videoViews, 1), engagementFormula: text }));
 }
 
 const GOOD = ["confirmed", "processing", "packed", "shipped", "partially_fulfilled", "delivered", "completed"];
 async function sales(org, { from, to }) {
+  const timezone = await time.tzOf(org);
   const at = { $gte: new Date(from), $lt: new Date(to) };
   const [totals, bySource, days, top, states] = await Promise.all([
     Order.aggregate([{ $match: { organizationId: org, createdAt: at, status: { $in: GOOD } } }, { $group: { _id: null, orders: { $sum: 1 }, revenue: { $sum: "$total" }, discount: { $sum: "$discount" }, delivery: { $sum: "$deliveryFee" }, tax: { $sum: { $ifNull: ["$tax", 0] } } } }]),
     Order.aggregate([{ $match: { organizationId: org, createdAt: at, status: { $in: GOOD } } }, { $group: { _id: "$source", orders: { $sum: 1 }, revenue: { $sum: "$total" } } }]),
-    Order.aggregate([{ $match: { organizationId: org, createdAt: at, status: { $in: GOOD } } }, { $group: { _id: { $dateToString: { date: "$createdAt", format: "%Y-%m-%d", timezone: "Asia/Dhaka" } }, orders: { $sum: 1 }, revenue: { $sum: "$total" } } }, { $sort: { _id: 1 } }]),
+    Order.aggregate([{ $match: { organizationId: org, createdAt: at, status: { $in: GOOD } } }, { $group: { _id: { $dateToString: { date: "$createdAt", format: "%Y-%m-%d", timezone } }, orders: { $sum: 1 }, revenue: { $sum: "$total" } } }, { $sort: { _id: 1 } }]),
     Order.aggregate([{ $match: { organizationId: org, createdAt: at, status: { $in: GOOD } } }, { $unwind: "$items" }, { $group: { _id: "$items.productId", name: { $first: "$items.name" }, qty: { $sum: "$items.qty" }, revenue: { $sum: { $multiply: ["$items.qty", "$items.price"] } } } }, { $sort: { revenue: -1 } }, { $limit: 10 }]),
     Order.aggregate([{ $match: { organizationId: org, createdAt: at } }, { $group: { _id: "$status", n: { $sum: 1 } } }]),
   ]);
@@ -46,8 +58,26 @@ async function sales(org, { from, to }) {
 }
 
 // Orders that came from an ad, by our own records (not by Meta)
+// first = the first touch (saved with the order), last = the newest touch before the order, linear = shared between all touches
 async function attributed(org, { from, to }) {
+  const { AttributionConfig } = require("../models");
+  const cfg = { crmModel: "first", crmDays: 30, ...((await AttributionConfig.findOne({ organizationId: org }).lean()) || {}) };
+  if (cfg.crmModel !== "first") return byTouches(org, { from, to }, cfg);
   return Order.aggregate([{ $match: { organizationId: org, createdAt: { $gte: new Date(from), $lt: new Date(to) }, status: { $in: GOOD }, "attribution.campaignId": { $nin: [null, ""] } } }, { $group: { _id: "$attribution.campaignId", campaign: { $first: "$attribution.campaign" }, orders: { $sum: 1 }, revenue: { $sum: "$total" } } }, { $sort: { revenue: -1 } }]);
+}
+
+async function byTouches(org, { from, to }, cfg) {
+  const orders = await Order.find({ organizationId: org, createdAt: { $gte: new Date(from), $lt: new Date(to) }, status: { $in: GOOD }, customerId: { $ne: null } }).select("customerId total createdAt").limit(20000).lean();
+  const people = new Map((await Customer.find({ organizationId: org, _id: { $in: [...new Set(orders.map((o) => o.customerId))] }, "touches.0": { $exists: true } }).select("touches").lean()).map((c) => [c._id, c.touches]));
+  const sum = new Map();
+  for (const o of orders) {
+    const at = new Date(o.createdAt);
+    const t = (people.get(o.customerId) || []).filter((x) => x.campaignId && new Date(x.at) <= at && at - new Date(x.at) <= cfg.crmDays * DAY);
+    const picked = cfg.crmModel === "last" ? t.slice(-1) : t;
+    const parts = M.split(o.total, picked.map(() => 1));
+    picked.forEach((x, i) => { const r = sum.get(x.campaignId) || { _id: x.campaignId, campaign: x.campaign || "", orders: 0, revenue: 0 }; r.orders = Math.round((r.orders + 1 / picked.length) * 100) / 100; r.revenue = M.add(r.revenue, parts[i]); sum.set(x.campaignId, r); });
+  }
+  return [...sum.values()].sort((a, b) => b.revenue - a.revenue);
 }
 
 async function profitability(org, { from, to }) {
@@ -102,8 +132,9 @@ async function targets(org, values) {
 
 // Moving average with a weekday pattern; days of stock left; what to order (FR-COM-INV-03)
 async function demand(org, productId, days = 60) {
+  const timezone = await time.tzOf(org);
   const since = new Date(Date.now() - days * DAY);
-  const rows = await Order.aggregate([{ $match: { organizationId: org, createdAt: { $gte: since }, status: { $in: GOOD }, ...(productId ? { "items.productId": productId } : {}) } }, { $unwind: "$items" }, ...(productId ? [{ $match: { "items.productId": productId } }] : []), { $group: { _id: { v: "$items.variantId", d: { $dateToString: { date: "$createdAt", format: "%Y-%m-%d", timezone: "Asia/Dhaka" } } }, qty: { $sum: "$items.qty" }, productId: { $first: "$items.productId" }, name: { $first: "$items.name" }, variantName: { $first: "$items.variantName" } } }]);
+  const rows = await Order.aggregate([{ $match: { organizationId: org, createdAt: { $gte: since }, status: { $in: GOOD }, ...(productId ? { "items.productId": productId } : {}) } }, { $unwind: "$items" }, ...(productId ? [{ $match: { "items.productId": productId } }] : []), { $group: { _id: { v: "$items.variantId", d: { $dateToString: { date: "$createdAt", format: "%Y-%m-%d", timezone } } }, qty: { $sum: "$items.qty" }, productId: { $first: "$items.productId" }, name: { $first: "$items.name" }, variantName: { $first: "$items.variantName" } } }]);
   const by = new Map();
   for (const r of rows) { const x = by.get(r._id.v) || { variantId: r._id.v, productId: r.productId, name: r.name, variantName: r.variantName, days: {} }; x.days[r._id.d] = r.qty; by.set(r._id.v, x); }
   return [...by.values()].map((x) => ({ ...x, ...forecast(x.days, days) }));
@@ -119,4 +150,4 @@ function forecast(byDay, days = 60) {
 }
 
 const orgInfo = (org) => Organization.findById(org).select("name currency timezone").lean();
-module.exports = { FORMULAS, withMetrics, ratio, paid, organic, sales, attributed, profitability, customers, period, compare, anomalies, targets, demand, forecast, orgInfo, ymd };
+module.exports = { ENGAGEMENT_PARTS, ENGAGEMENT_PER, engagementOf, FORMULAS, withMetrics, ratio, paid, organic, sales, attributed, profitability, customers, period, compare, anomalies, targets, demand, forecast, orgInfo, ymd };

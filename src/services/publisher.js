@@ -15,6 +15,7 @@ const { notify } = require("../lib/notify");
 const { PUBLIC_BASE_URL } = require("../config");
 const { CreativeAsset, PublishingAttempt } = require("../models");
 const creative = require("./creative");
+const mediaRules = require("./mediaRules");
 const storage = require("../platform/storage");
 const { withLock } = require("../platform/queue");
 const { runTenant } = require("../lib/tenant");
@@ -39,8 +40,7 @@ async function mediaOf(item) {
 }
 
 // Problems that would make Meta reject the post. Shown before scheduling and stored on failure.
-// schedule = true when the post is being scheduled (photos are not kept, see services/tempMedia.js)
-function checkPost(item, platform, media, schedule = false) {
+function checkPost(item, platform, media) {
   const problems = [];
   const text = captionFor(item);
   const videos = media.filter((m) => m.kind === "video");
@@ -49,20 +49,19 @@ function checkPost(item, platform, media, schedule = false) {
   if (text.length > 63206) problems.push("The text is too long");
   if (videos.length && media.length > 1) problems.push("Use either one video or images, not both");
   if (!text && !media.length) problems.push("Write a caption or add a photo");
+  problems.push(...mediaRules.problems(platform, media));
   if (platform === "Instagram") {
     if (!media.length) problems.push("Instagram needs a photo or video");
-    if (media.length > 10) problems.push("Instagram allows up to 10 photos");
     if (text.length > 2200) problems.push("Instagram caption is too long (max 2200 letters)");
     if (media.length && !media.every(publicUrl)) problems.push("Instagram can only post from the live website (https)");
-    if (schedule && media.length) problems.push("Instagram posts with photos can only use Publish now (photos are not kept for later)");
   }
   return problems;
 }
 
-async function checkItem(item, { schedule = false } = {}) {
+async function checkItem(item) {
   const media = await mediaOf(item);
   const problems = [];
-  for (const t of item.targets) problems.push(...checkPost(item, t.platform, media, schedule).map((p) => `${t.accountName}: ${p}`));
+  for (const t of item.targets) problems.push(...checkPost(item, t.platform, media).map((p) => `${t.accountName}: ${p}`));
   if (!item.targets.length) problems.push("Choose a Page or Instagram account to post to");
   return problems;
 }
@@ -79,6 +78,7 @@ async function uploadToFacebook(endpoint, token, media, fields, isVideo) {
   const form = new FormData();
   for (const [k, v] of Object.entries(fields)) form.append(k, String(v));
   form.append("source", new Blob([stored || fs.readFileSync(file)], { type: media.mimeType }), media.file || `${media._id}.${media.mimeType.split("/")[1]}`);
+  await require("../lib/outbound").take("meta");
   const res = await fetch(`${base}${endpoint}?access_token=${encodeURIComponent(token)}`, { method: "POST", body: form });
   const json = await res.json().catch(() => ({}));
   if (!res.ok || json.error) throw fail(502, json.error?.message || `Upload failed (${res.status})`);
@@ -104,28 +104,42 @@ async function publishToFacebook(item, account, media, scheduleAt = null) {
   return { postId, permalink: info.permalink_url || null };
 }
 
-// Schedule a post that has photos: Facebook keeps it (we don't keep photos), then the files are deleted.
-// Facebook accepts 10 minutes to 30 days ahead. Text-only posts are scheduled by our own job instead.
+// Schedule a post that has photos: Facebook keeps its part itself (10 minutes to 30 days ahead). Instagram has no such
+// thing: for Instagram our own copy of the files is kept until the time of the post, then our job publishes it.
+// Text-only posts are scheduled by our own job too.
 async function scheduleOnFacebook(item, when) {
   const media = await mediaOf(item);
-  if (!media.length) return false;
+  const facebook = item.targets.filter((t) => t.platform === "Facebook");
+  if (!media.length || !facebook.length) return false;
   const soon = Date.now() + 10 * 60e3, far = Date.now() + 30 * 86400e3;
   if (when < soon) throw fail(400, "Posts with photos must be scheduled at least 10 minutes ahead");
   if (when > far) throw fail(400, "Facebook schedules posts up to 30 days ahead");
   try {
-    for (const t of item.targets) {
+    for (const t of facebook) {
       const account = await SocialAccount.findOne({ _id: t.accountId, organizationId: item.organizationId }).select("+accessToken");
       if (!account || account.health === "Disconnected") throw fail(400, `${t.accountName}: account was disconnected`);
       const r = await publishToFacebook(item, account, media, when);
-      Object.assign(t, { status: "on_facebook", postId: r.postId, permalink: null, error: null, attempts: 0 });
+      Object.assign(t, { status: "on_facebook", postId: r.postId, permalink: null, error: null, attempts: 0, mediaType: media.some((m) => m.kind === "video") ? "video" : "image" });
     }
   } catch (e) {
     await cancelOnFacebook(item); // don't leave half of it scheduled
     throw e;
   }
   item.markModified("targets");
-  await releasePostMedia(item);
+  if (facebook.length === item.targets.length) await releasePostMedia(item); // nobody here needs the files any more
   return true;
+}
+
+// Drag & drop in the calendar: the time of a post Facebook is keeping moves there as well
+async function moveOnFacebook(item, when) {
+  const kept = item.targets.filter((x) => x.status === "on_facebook" && x.postId);
+  if (!kept.length) return;
+  if (when < Date.now() + 10 * 60e3 || when > Date.now() + 30 * 86400e3) throw fail(400, "Facebook keeps this post: choose a time 10 minutes to 30 days ahead");
+  for (const t of kept) {
+    const account = await SocialAccount.findOne({ _id: t.accountId, organizationId: item.organizationId }).select("+accessToken");
+    if (!account) throw fail(400, `${t.accountName}: account was disconnected`);
+    await graph(`/${t.postId}`, { token: decrypt(account.accessToken), method: "POST", body: { scheduled_publish_time: Math.floor(+when / 1000), is_published: false } });
+  }
 }
 
 // Unschedule / delete: remove the post Facebook is keeping for later
@@ -199,7 +213,7 @@ async function publishNow(item) {
       const r = account.platform === "Instagram" ? await publishToInstagram(item, account, media, t) : await publishToFacebook(item, account, media);
       if (r.processing) { t.status = "processing"; stillProcessing = true; }
       else {
-        Object.assign(t, { status: "published", postId: r.postId, permalink: r.permalink, error: null });
+        Object.assign(t, { status: "published", postId: r.postId, permalink: r.permalink, error: null, mediaType: media.some((m) => m.kind === "video") ? "video" : media.length ? "image" : "" });
         item.markModified("targets");
         await item.save(); // saved at once: a crash after this point can't post again
         await PublishingAttempt.create({ organizationId: item.organizationId, contentId: item._id, target: t.accountName, idemKey: `${item._id}:${t.accountId}`, ok: true, postId: r.postId });
@@ -270,4 +284,4 @@ async function publishDuePosts() {
   }
 }
 
-module.exports = { classifyFailure, checkItem, publishDuePosts, captionFor, scheduleOnFacebook, cancelOnFacebook };
+module.exports = { classifyFailure, checkItem, publishDuePosts, captionFor, checkPost, scheduleOnFacebook, moveOnFacebook, cancelOnFacebook };

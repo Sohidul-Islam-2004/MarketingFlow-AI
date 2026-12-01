@@ -9,6 +9,7 @@ const money = require("../lib/money");
 const { notify } = require("../lib/notify");
 const credits = require("../ai/credits");
 const settings = require("./platformSettings");
+const time = require("../lib/time");
 const { graceEnd, isAdminEmail } = require("./account");
 const { SUPER_ADMIN_EMAILS } = require("../config");
 
@@ -103,7 +104,7 @@ function amountOf(v) {
   if (v === "" || v == null || !Number.isFinite(n) || n < 0 || n > 1e9) throw fail(400, "Write the amount received");
   return money.add(n);
 }
-const year = () => new Date(Date.now() + 6 * 3600e3).getUTCFullYear(); // Dhaka
+const year = () => Number(time.today(time.DEFAULT).slice(0, 4)); // the platform's own invoices: Dhaka
 const invoiceNumber = () => runSystem(() => nextNumber("platform-invoice", `INV-${year()}-`, 6, "platform"));
 const receiptNumber = () => runSystem(() => nextNumber("platform-receipt", `RCT-${year()}-`, 6, "platform"));
 

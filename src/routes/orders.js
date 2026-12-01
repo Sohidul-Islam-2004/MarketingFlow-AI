@@ -2,18 +2,20 @@
 const router = require("express").Router();
 const { Order, Organization } = require("../models");
 const { handle, fail } = require("../lib/errors");
-const { escapeRegex, dhakaMidnight, DAY, taka, rowsOf } = require("../lib/utils");
+const { escapeRegex, taka, rowsOf } = require("../lib/utils");
+const time = require("../lib/time");
+const { audit } = require("../platform/audit");
 const orders = require("../services/orders");
 const { need, needBranch, branchFilter, can } = require("../platform/permissions");
 
-function listQuery(org, q) {
+function listQuery(org, q, tz) {
   const f = { organizationId: org };
   if (q.status) f.status = { $in: String(q.status).split(",") };
   if (q.source) f.source = q.source;
   if (q.from || q.to) {
     f.createdAt = {};
-    if (q.from) f.createdAt.$gte = dhakaMidnight(q.from);
-    if (q.to) f.createdAt.$lt = new Date(dhakaMidnight(q.to).getTime() + DAY);
+    if (q.from) f.createdAt.$gte = time.midnight(q.from, tz);
+    if (q.to) f.createdAt.$lt = time.midnight(time.addDays(q.to, 1), tz);
   }
   if (q.q) {
     const re = new RegExp(escapeRegex(String(q.q).trim()), "i");
@@ -25,7 +27,7 @@ function listQuery(org, q) {
 router.get("/", handle(async (req, res) => {
   const page = Math.max(1, parseInt(req.query.page, 10) || 1);
   const perPage = 30;
-  const filter = { ...listQuery(req.org, req.query), ...branchFilter(req) };
+  const filter = { ...listQuery(req.org, req.query, await time.tzOf(req.org)), ...branchFilter(req) };
   const [rows, total, byStatus] = await Promise.all([
     Order.find(filter).sort({ createdAt: -1 }).skip((page - 1) * perPage).limit(perPage).lean(),
     Order.countDocuments(filter),
@@ -41,10 +43,12 @@ router.param("id", handle(async (req, res, next, id) => {
 }));
 
 router.get("/export.csv", handle(async (req, res) => {
-  const rows = await Order.find({ ...listQuery(req.org, req.query), ...branchFilter(req) }).sort({ createdAt: -1 }).limit(10000).lean();
+  const tz = await time.tzOf(req.org);
+  const rows = await Order.find({ ...listQuery(req.org, req.query, tz), ...branchFilter(req) }).sort({ createdAt: -1 }).limit(10000).lean();
   const cell = (v) => `"${String(v ?? "").replace(/^([=+\-@\t\r])/, "'$1").replace(/"/g, '""')}"`; // Excel must not run text as a formula
   const header = ["Order", "Date", "Status", "Customer", "Phone", "Address", "District", "Items", "Subtotal", "Delivery", "Discount", "Total", "Payment", "Paid", "Courier", "Tracking"];
-  const lines = rows.map((o) => [o.orderNo, new Date(o.createdAt).toISOString().slice(0, 16).replace("T", " "), orders.STATUS_LABEL[o.status], o.customerName, o.phone, o.address, o.district, o.items.map((i) => `${i.name}${i.variantName ? ` (${i.variantName})` : ""} x${i.qty}`).join("; "), o.subtotal, o.deliveryFee, o.discount, o.total, o.paymentMethod, o.paid ? "yes" : "no", o.courierName, o.trackingNo].map(cell).join(","));
+  const lines = rows.map((o) => [o.orderNo, ((p) => `${p.ymd} ${p.hm}`)(time.parts(o.createdAt, tz)), orders.STATUS_LABEL[o.status], o.customerName, o.phone, o.address, o.district, o.items.map((i) => `${i.name}${i.variantName ? ` (${i.variantName})` : ""} x${i.qty}`).join("; "), o.subtotal, o.deliveryFee, o.discount, o.total, o.paymentMethod, o.paid ? "yes" : "no", o.courierName, o.trackingNo].map(cell).join(","));
+  await audit(req.org, "orders.export", { entity: "Order", actor: req.user, ip: req.ip, requestId: req.requestId, summary: `${rows.length} orders as CSV`, after: req.query });
   res.setHeader("Content-Type", "text/csv; charset=utf-8");
   res.setHeader("Content-Disposition", 'attachment; filename="orders.csv"');
   res.send("﻿" + [header.map(cell).join(","), ...lines].join("\n")); // BOM so Excel shows Bangla correctly
@@ -103,7 +107,7 @@ router.get("/:id/invoice", handle(async (req, res) => {
 <style>body{font-family:system-ui,sans-serif;max-width:720px;margin:30px auto;color:#111}table{width:100%;border-collapse:collapse;margin:16px 0}td,th{border-bottom:1px solid #ddd;padding:6px;text-align:left}td:last-child,th:last-child{text-align:right}.big{font-size:20px;font-weight:700}.muted{color:#666}@media print{button{display:none}}</style></head><body>
 <button onclick="print()" style="float:right;padding:8px 14px">Print / Save PDF</button>
 <div class="big">${e(shop?.name || "Invoice")}</div><div class="muted">${e(shop?.phone || "")}</div>
-<p><b>Invoice ${e(invoice)}</b> · <b>Order ${e(o.orderNo)}</b> · ${new Date(o.createdAt).toLocaleDateString("en-GB", { timeZone: "Asia/Dhaka" })}</p>
+<p><b>Invoice ${e(invoice)}</b> · <b>Order ${e(o.orderNo)}</b> · ${new Date(o.createdAt).toLocaleDateString("en-GB", { timeZone: time.valid(shop?.timezone) ? shop.timezone : time.DEFAULT })}</p>
 <p><b>${e(o.customerName)}</b> · ${e(o.phone)}<br>${e(o.address)}${o.district ? ", " + e(o.district) : ""}</p>
 <table><tr><th>Item</th><th>Qty</th><th>Price</th><th>Amount</th></tr>
 ${o.items.map((i) => `<tr><td>${e(i.name)}${i.variantName ? ` (${e(i.variantName)})` : ""}</td><td>${i.qty}</td><td>${taka(i.price)}</td><td>${taka(i.price * i.qty)}</td></tr>`).join("")}

@@ -2,6 +2,8 @@
 import { get } from "../api.js";
 import { esc, taka, num, onAction, greeting, icon } from "../ui.js";
 import { session } from "../app.js";
+import { showDay } from "../tz.js";
+import { t } from "../i18n.js";
 import { row, leadIcon, orderRow } from "../mobile/kit.js";
 
 let period = "today";
@@ -55,13 +57,25 @@ function aiCard(ai, label) {
 function weekCard(week) {
   const max = Math.max(1, ...week.map((d) => d.revenue));
   const total = week.reduce((s, d) => s + d.revenue, 0);
-  const dayName = (ymd, i) => (i === 6 ? "Today" : new Date(`${ymd}T12:00:00+06:00`).toLocaleDateString("en-GB", { weekday: "short", timeZone: "Asia/Dhaka" }));
+  const dayName = (ymd, i) => (i === 6 ? "Today" : showDay(ymd, { weekday: "short" }));
   return `<div class="card">
     <div class="row between"><div><h3>Last 7 days</h3><p class="small muted">${taka(total)} · ${num(week.reduce((s, d) => s + d.orders, 0))} orders</p></div></div>
     <div class="bars">${week.map((d, i) => `<div class="bar ${i === 6 ? "today" : ""}" title="${taka(d.revenue)} · ${d.orders} orders">
         <span class="bar-val">${d.revenue ? taka(d.revenue).replace(/,\d{3}$/, "k") : ""}</span>
         <i style="height:${Math.max(3, Math.round((d.revenue / max) * 100))}%"></i><span class="bar-day">${dayName(d.day, i)}</span></div>`).join("")}</div>
   </div>`;
+}
+
+// Content performance, spend and leads, each with the way to its page
+function marketingCards(m, label) {
+  if (!m) return "";
+  const line = (k, v) => `<div><b>${v ?? "–"}</b><span>${esc(t(k))}</span></div>`;
+  const box = (href, title, big, note, lines) => `<a class="card mk-card" href="${href}"><div class="row between"><h3>${esc(t(title))}</h3><span class="muted">→</span></div><div class="mk-big">${big}</div><p class="small muted">${note}</p><div class="ai-stats">${lines}</div></a>`;
+  return `<div class="mk-cards">${[
+    box("#analytics", "Content performance", num(m.content.reach), `${esc(t("people reached"))} ${esc(label)} ${changeText(m.content.reachChange)}`, line("posts published", num(m.content.published)) + line("engagement", m.content.engagementRate == null ? null : `${m.content.engagementRate}%`)),
+    box("#ads", "Spend", m.spend.connected || m.spend.total ? taka(m.spend.total) : "–", m.spend.connected || m.spend.total ? `${esc(t("on ads, as Meta reports it"))} ${changeText(m.spend.change)}` : esc(t("Connect an ad account to see it")), line("per lead", m.spend.cpl == null ? null : taka(m.spend.cpl)) + line("ROAS", m.spend.roas)),
+    box("#crm", "Leads", num(m.leads.total), `${esc(t("new"))} ${esc(label)} ${changeText(m.leads.change)}`, line("ready to buy", num(m.leads.qualified)) + line("of all leads", m.leads.total ? `${Math.round((m.leads.qualified / m.leads.total) * 100)}%` : null)),
+  ].join("")}</div>`;
 }
 
 // The things waiting for you; only the ones with a number are shown
@@ -94,6 +108,7 @@ async function draw(root) {
       <div class="kpi"><div class="label">Taken by the AI</div><div class="value">${num(o.sales.aiOrders)}</div><p>orders from chats & comments</p></div>
       <div class="kpi"><div class="label">Open chats</div><div class="value">${num(o.openChats)}</div><p>the AI is answering</p></div>
     </div>
+    ${marketingCards(o.marketing, label)}
     <div class="grid2 home-grid">${doNow(o.todo, o.setup.page)}${aiCard(o.ai, label[0].toUpperCase() + label.slice(1))}</div>
     <div class="grid2 home-grid">${weekCard(o.week)}
       <div class="card"><div class="row between"><h3>Latest orders</h3><a class="btn sm light" href="#orders">All orders</a></div>

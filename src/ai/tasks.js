@@ -25,9 +25,9 @@ const TASKS = {
   "lead.qualify": { cap: "classify", credits: 1, cache: 86400, family: "lead", temperature: 0, maxTokens: 250, system: `Classify a sales lead by what the person wrote. hot = wants to buy now, warm = interested, cold = only looking or unclear, invalid = spam or test. Explain in one short sentence. ${JSON_ONLY}`, schema: obj({ intent: { type: "string", enum: ["hot", "warm", "cold", "invalid"] }, summary: S, reason: S, confidence: N }) },
 
   // ----- customer conversation (Engine 2) -----
-  "support.reply": { cap: "chat", credits: 1, cache: 0, family: "support", temperature: 0.3, maxTokens: 800 },
+  "support.reply": { cap: "chat", credits: 1, cache: 900, family: "support", temperature: 0.3, maxTokens: 800 },
   "support.suggest": { cap: "chat", credits: 1, cache: 0, family: "support", temperature: 0.4, maxTokens: 600 },
-  "support.summary": { cap: "chat", credits: 1, cache: 0, family: "support", temperature: 0.2, maxTokens: 250, system: `Summarise a customer conversation for the staff member who takes it over: what the customer wants, what was promised, what is still open. 2-3 sentences in English. ${JSON_ONLY}`, schema: obj({ summary: S, wants: S }) },
+  "support.summary": { cap: "chat", credits: 1, cache: 900, family: "support", temperature: 0.2, maxTokens: 250, system: `Summarise a customer conversation for the staff member who takes it over: what the customer wants, what was promised, what is still open. 2-3 sentences in English. ${JSON_ONLY}`, schema: obj({ summary: S, wants: S }) },
   "knowledge.extract": { cap: "generate", credits: 1, cache: 86400, family: "support", temperature: 0.1, maxTokens: 900 },
   // n8n agent nodes, through /internal/ai/v1. lookup = what to search with the agent's tool; the answer is always JSON, so
   // a model that thinks aloud can't send its thoughts to a customer

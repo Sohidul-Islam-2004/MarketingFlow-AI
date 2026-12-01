@@ -13,12 +13,20 @@ const { withLock } = require("../platform/queue");
 
 const STATES = ["created", "picked", "in_transit", "out_for_delivery", "delivered", "partial", "failed", "cancelled", "returning", "returned"];
 const api = async (url, { method = "POST", headers = {}, body } = {}) => {
+  await require("../lib/outbound").take("courier");
   const res = await fetch(url, { method, headers: { "Content-Type": "application/json", Accept: "application/json", ...headers }, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(30000) }).catch(() => { throw fail(502, "The courier can't be reached"); });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw fail(502, json.message || `Courier error ${res.status}`);
   return json;
 };
 const cost = (c, kg) => M.add(c.baseCost || 0, M.mul(c.perKg || 0, Math.max(0, Math.ceil(kg) - 1)));
+
+// The courier has no address for this: a person does it in the courier's panel and confirms it here
+const byHand = (name) => ({ byHand: `${name}: do this in their panel (or by phone), then confirm it here` });
+const returnOk = (r) => r && (r.id || r.status === 200 || r.consignment_id || r.data);
+const returnRef = (r) => String(r.id || r.data?.id || r.consignment_id || "");
+// "/orders/{id}/cancel" -> with the parcel's id. Only a path on the courier's own host.
+const pathOf = (p, s) => { const x = `/${String(p).replace(/^\/+/, "")}`; if (!/^\/[\w\-/{}.]+$/.test(x) || x.includes("..")) throw fail(400, "The courier path may only hold letters, numbers and /"); return x.replace(/\{id\}/g, encodeURIComponent(s.providerId)); };
 
 const ADAPTERS = {
   // Own rider, or a courier that is booked by hand
@@ -50,11 +58,12 @@ const ADAPTERS = {
       const map = { in_review: "created", pending: "in_transit", hold: "failed", delivered: "delivered", delivered_approval_pending: "delivered", partial_delivered: "partial", partial_delivered_approval_pending: "partial", cancelled: "returning", cancelled_approval_pending: "returning" };
       return map[r.delivery_status] ? { status: map[r.delivery_status], note: r.delivery_status } : null;
     },
-    cancel: async () => { throw fail(400, "Steadfast parcels are cancelled in the Steadfast portal"); },
-    returnPickup: async () => { throw fail(400, "Ask Steadfast for the return pickup in their portal"); },
+    // Steadfast calls both a "return request": the rider brings the parcel back to the shop
+    async cancel(c, s) { const r = await api(`${this.host}/create_return_request`, { headers: this.headers(c), body: { consignment_id: Number(s.providerId) || s.providerId, reason: "Cancelled by the shop" } }); if (!returnOk(r)) throw fail(502, r.message || "Steadfast did not accept the cancellation"); return { ref: returnRef(r) }; },
+    async returnPickup(c, s, o, parent) { if (!parent?.providerId) return byHand(this.name); const r = await api(`${this.host}/create_return_request`, { headers: this.headers(c), body: { consignment_id: Number(parent.providerId) || parent.providerId, reason: "Customer return" } }); if (!returnOk(r)) throw fail(502, r.message || "Steadfast did not accept the return"); return { trackingNo: `${parent.trackingNo || parent.providerId}-R`, providerId: returnRef(r) }; },
   },
   pathao: {
-    name: "Pathao", fields: ["client_id", "client_secret", "username", "password", "store_id"], host: "https://api-hermes.pathao.com/aladdin/api/v1",
+    name: "Pathao", fields: ["client_id", "client_secret", "username", "password", "store_id", "cancel_path", "return_path"], optional: ["cancel_path", "return_path"], host: "https://api-hermes.pathao.com/aladdin/api/v1",
     async headers(c) {
       const k = JSON.parse(decrypt(c.credentials));
       const r = await api(`${this.host}/issue-token`, { body: { client_id: k.client_id, client_secret: k.client_secret, username: k.username, password: k.password, grant_type: "password" } });
@@ -72,8 +81,9 @@ const ADAPTERS = {
       const status = /^delivered/.test(t) ? "delivered" : /partial/.test(t) ? "partial" : /assigned for delivery|out for delivery/.test(t) ? "out_for_delivery" : /return/.test(t) ? "returning" : /transit|hub|sorting/.test(t) ? "in_transit" : /picked/.test(t) ? "picked" : /hold|fail/.test(t) ? "failed" : null;
       return status ? { status, note: t } : null;
     },
-    cancel: async () => { throw fail(400, "Pathao parcels are cancelled in the Pathao panel"); },
-    returnPickup: async () => { throw fail(400, "Ask Pathao for the return pickup in their panel"); },
+    // Pathao gives these two addresses only to some merchants: the shop writes them with its keys, otherwise it is done in the panel
+    async cancel(c, s) { const k = JSON.parse(decrypt(c.credentials)); if (!k.cancel_path) return byHand(this.name); await api(this.host + pathOf(k.cancel_path, s), { headers: await this.headers(c), body: { consignment_id: s.providerId, reason: "Cancelled by the shop" } }); return {}; },
+    async returnPickup(c, s, o, parent) { const k = JSON.parse(decrypt(c.credentials)); if (!k.return_path || !parent?.providerId) return byHand(this.name); const r = await api(this.host + pathOf(k.return_path, parent), { headers: await this.headers(c), body: { consignment_id: parent.providerId, reason: "Customer return", pickup_name: o.customerName, pickup_phone: o.phone, pickup_address: o.address } }); return { trackingNo: r.data?.consignment_id || `${parent.providerId}-R`, providerId: String(r.data?.consignment_id || "") }; },
   },
 };
 
@@ -137,8 +147,10 @@ async function book(org, { orderId, courierKey, weightKg, items, kind = "deliver
   const shipment = await Shipment.create({ organizationId: org, orderId, orderNo: order.orderNo, courierKey: pick.courier.key, kind, weightKg: weight, cod, cost: pick.cost, items: items || [], pickupAt: pickupAt || null });
   try {
     const a = ADAPTERS[pick.courier.key];
-    const r = kind === "return" ? await a.returnPickup(pick.courier, shipment) : await a.create(pick.courier, shipment, order);
-    Object.assign(shipment, { trackingNo: r.trackingNo, providerId: r.providerId || "" });
+    const parent = kind === "return" ? await Shipment.findOne({ organizationId: org, orderId, kind: "delivery", courierKey: pick.courier.key, providerId: { $ne: "" } }).sort({ createdAt: -1 }).lean() : null;
+    const r = kind === "return" ? await a.returnPickup(pick.courier, shipment, order, parent) : await a.create(pick.courier, shipment, order);
+    Object.assign(shipment, { trackingNo: r.trackingNo || null, providerId: r.providerId || "", ...(r.byHand ? { failReason: r.byHand } : {}) });
+    if (r.byHand) await notify(org, `Return pickup for #${order.orderNo}`, r.byHand, "fulfilment");
     await shipment.save();
   } catch (e) {
     shipment.status = "failed"; shipment.failReason = e.message;
@@ -195,12 +207,14 @@ async function pollAll() {
   return rows.length;
 }
 
-async function cancel(org, id, by) {
+async function cancel(org, id, by, { byHand: done = false } = {}) {
   const s = await Shipment.findOne({ _id: id, organizationId: org });
   if (!s) throw fail(404, "Parcel not found");
   if (!["created", "failed"].includes(s.status)) throw fail(400, "The parcel is already on the way");
   const c = await Courier.findOne({ organizationId: org, key: s.courierKey }).select("+credentials").lean();
-  await ADAPTERS[s.courierKey].cancel(c, s);
+  // a parcel that was never booked at the courier has nothing to cancel there
+  const r = done || !s.providerId ? {} : await ADAPTERS[s.courierKey].cancel(c, s);
+  if (r?.byHand) throw fail(409, r.byHand, "CONFIRM_BY_HAND");
   return update(org, id, { status: "cancelled", note: `Cancelled by ${by}` }, by);
 }
 

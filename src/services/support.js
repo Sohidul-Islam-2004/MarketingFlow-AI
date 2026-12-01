@@ -34,7 +34,7 @@ async function pickAgent(org, { department, language, branchId }) {
 async function summarise(org, conv) {
   const chat = conv.messages.filter((m) => m.from !== "system").slice(-16).map((m) => `${m.from === "customer" ? "CUSTOMER" : "SHOP"}: ${m.text}`).join("\n");
   const last = [...conv.messages].reverse().find((m) => m.from === "customer")?.text || "";
-  const r = await gateway.run({ org, task: "support.summary", user: V.untrusted(V.maskPII(chat), "chat"), degraded: () => ({ summary: `Last message: ${last.slice(0, 200)}`, wants: "" }) }).catch(() => null);
+  const r = await gateway.run({ org, task: "support.summary", maxWaitMs: 12e3, user: V.untrusted(V.maskPII(chat), "chat"), degraded: () => ({ summary: `Last message: ${last.slice(0, 200)}`, wants: "" }) }).catch(() => null);
   return String(r?.data?.summary || `Last message: ${last.slice(0, 200)}`).slice(0, 600);
 }
 
@@ -42,7 +42,7 @@ async function summarise(org, conv) {
 async function handoff(org, conv, reason) {
   const last = [...conv.messages].reverse().find((m) => m.from === "customer")?.text || "";
   const text = `${reason} ${last}`;
-  conv.priority = URGENT.test(text) ? "urgent" : /complain|refund|fraud|অভিযোগ|রিফান্ড|ফেরত/i.test(text) ? "high" : conv.priority === "low" ? "normal" : conv.priority || "normal";
+  conv.priority = URGENT.test(text) ? "urgent" : /^(high-value|high-risk|critical-risk) order|complain|refund|fraud|অভিযোগ|রিফান্ড|ফেরত/i.test(text) ? "high" : conv.priority === "low" ? "normal" : conv.priority || "normal";
   conv.department ||= (DEPARTMENT.find(([, re]) => re.test(text)) || ["Support"])[0];
   conv.language ||= V.detectLanguage(last);
   conv.slaDueAt = new Date(Date.now() + (await slaMinutes(org, conv.priority)) * 60e3);

@@ -23,11 +23,13 @@ function define(name, shape, { index = [], unique = [], global: isGlobal = false
   }, { ...options, minimize: false });
   // no query of the app can change or delete a row
   if (appendOnly) schema.pre(["updateOne", "updateMany", "findOneAndUpdate", "findOneAndReplace", "replaceOne", "deleteOne", "deleteMany", "findOneAndDelete"], { query: true, document: false }, () => { throw new Error(`${name}: rows can't be changed`); });
+  // a record about an order belongs to the branch of the order (FR-ROLE-01)
+  if (shape.branchId && shape.orderId) schema.pre("validate", async function branchOfOrder() { if (this.isNew && this.orderId && !this.branchId) this.branchId = (await mongoose.model("Order").findOne({ _id: this.orderId, organizationId: this.organizationId }).select("branchId").lean())?.branchId || null; });
   const lead = isGlobal ? {} : { organizationId: 1 };
   if (!isGlobal) schema.index({ organizationId: 1, createdAt: -1 });
   for (const i of index) schema.index({ ...lead, ...i });
   for (const u of unique) {
-    const { $sparse, ...keys } = u;
+    const { $sparse, ...keys } = u; // unique: [{}] = one row per shop
     schema.index({ ...lead, ...keys }, { unique: true, ...($sparse ? { partialFilterExpression: Object.fromEntries($sparse.map((k) => [k, { $type: "string" }])) } : {}) });
   }
   return mongoose.model(name, schema);

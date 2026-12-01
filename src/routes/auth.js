@@ -106,7 +106,7 @@ router.get("/me", handle(async (req, res) => {
   if (!who) return res.status(401).json({ error: "Please log in", code: "LOGIN_REQUIRED" });
   const org = await Organization.findById(who.org).select("name").lean();
   if (who.mfaPending) return res.status(401).json({ error: "Enter your code", code: "MFA_REQUIRED" });
-  res.json({ role: who.role, perms: who.perms, org: who.org, homeOrg: who.homeOrg, kind: who.orgKind, onboarded: who.onboarded, user: who.user, business: org?.name || "My business", blocked: who.blocked, expiresAt: who.expiresAt, support: SUPPORT_CONTACT });
+  res.json({ role: who.role, perms: who.perms, org: who.org, homeOrg: who.homeOrg, kind: who.orgKind, onboarded: who.onboarded, timezone: who.timezone, currency: who.currency, needsMfa: who.needsMfa, user: who.user, business: org?.name || "My business", blocked: who.blocked, expiresAt: who.expiresAt, support: SUPPORT_CONTACT });
 }));
 
 // "Set your password" link from an invite or a reset (the Super Admin makes the link)

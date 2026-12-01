@@ -11,7 +11,7 @@ const queue = require("../platform/queue");
 const SECRET = /token|secret|password|credential|apiKey|accessToken|^data$|capiToken/i;
 const clean = (rows) => rows.map((r) => Object.fromEntries(Object.entries(r).filter(([k]) => !SECRET.test(k) && k !== "organizationId")));
 // What a shop may export, and the permission it needs
-const KINDS = { orders: ["Order", "orders.view"], customers: ["Customer", "customers.view"], leads: ["LeadSubmission", "leads.view"], products: ["Product", "catalogue.view"], conversations: ["Conversation", "inbox.view"], comments: ["Comment", "comments.view"], content: ["ContentItem", "content.view"], payments: ["Payment", "payments.view"], refunds: ["Refund", "payments.view"], stock: ["StockMovement", "inventory.view"], returns: ["ReturnRequest", "returns.view"], campaigns: ["Campaign", "ads.view"], insights: ["InsightSnapshot", "analytics.view"], knowledge: ["KnowledgeItem", "knowledge.view"], audit: ["AuditLog", "audit.view"], consents: ["ConsentRecord", "customers.view"] };
+const KINDS = { orders: ["Order", "orders.view"], customers: ["Customer", "customers.view"], leads: ["LeadSubmission", "leads.view"], products: ["Product", "catalogue.view"], conversations: ["Conversation", "inbox.view"], messages: ["Message", "inbox.view"], comments: ["Comment", "comments.view"], content: ["ContentItem", "content.view"], payments: ["Payment", "payments.view"], refunds: ["Refund", "payments.view"], stock: ["StockMovement", "inventory.view"], returns: ["ReturnRequest", "returns.view"], campaigns: ["Campaign", "ads.view"], insights: ["InsightSnapshot", "analytics.view"], knowledge: ["KnowledgeItem", "knowledge.view"], audit: ["AuditLog", "audit.view"], consents: ["ConsentRecord", "customers.view"] };
 
 async function startExport(org, { kind, format = "xlsx" }, user) {
   if (kind !== "everything" && !KINDS[kind]) throw fail(400, "Unknown export");
@@ -30,7 +30,7 @@ async function makeExport(org, job) {
   const sheets = {};
   let n = 0;
   for (const k of kind === "everything" ? Object.keys(KINDS) : [kind]) {
-    const rows = clean(await models[KINDS[k][0]].find({ organizationId: org }).sort({ createdAt: -1 }).limit(50000).lean());
+    const rows = clean(await models[KINDS[k][0]].find({ organizationId: org }).sort(k === "messages" ? { at: -1 } : { createdAt: -1 }).limit(50000).lean());
     sheets[k] = rows;
     n += rows.length;
   }
@@ -88,7 +88,7 @@ async function disconnectMeta(org, c, why) {
 }
 
 // Retention: how long things are kept (days). Raw provider payloads are short-lived by default.
-const DEFAULTS = { WebhookEvent: 14, PaymentAttempt: 180, AiUsageRecord: 400, WorkflowRun: 90, OutboundMessage: 180, Notification: 90, CompetitorCapture: 180, DeadLetter: 180, ExportJob: 8, Conversation: 0 }; // the audit log is always kept (SRS 15)
+const DEFAULTS = { WebhookEvent: 14, PaymentAttempt: 180, AiUsageRecord: 400, WorkflowRun: 90, OutboundMessage: 180, Notification: 90, CompetitorCapture: 180, DeadLetter: 180, ExportJob: 8, Conversation: 0, Message: 0, AdAccountSnapshot: 0 }; // the audit log is always kept (SRS 15)
 async function retention() {
   const orgs = await runSystem(() => models.Organization.find({}).select("_id").lean());
   let n = 0;
@@ -97,7 +97,7 @@ async function retention() {
     for (const [name, d] of Object.entries(DEFAULTS)) {
       const days = own.find((x) => x.entity === name)?.days ?? d;
       if (!days || !models[name]) continue;
-      const old = { organizationId: o._id, createdAt: { $lt: new Date(Date.now() - days * 86400e3) } };
+      const old = { organizationId: o._id, [name === "Message" ? "at" : "createdAt"]: { $lt: new Date(Date.now() - days * 86400e3) } };
       if (name === "ExportJob") for (const j of await ExportJob.find(old).lean()) if (j.file) await storage.remove(j.file, o._id);
       n += (await models[name].deleteMany(old)).deletedCount;
     }

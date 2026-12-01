@@ -368,3 +368,133 @@ test("every Super Admin page has a screen and a name", () => {
     assert.match(read(`public/js/pages/${file}.js`), new RegExp(`export async function ${name}\\(`), id);
   }
 });
+
+/* ----- packages C, D, E, F ----- */
+test("time: the shop's own days, also with summer time", () => {
+  const time = require("../src/lib/time");
+  assert.equal(time.at("2026-12-01", "18:30", "Asia/Dhaka").toISOString(), "2026-12-01T12:30:00.000Z");
+  assert.equal(time.midnight("2026-07-01", "America/New_York").toISOString(), "2026-07-01T04:00:00.000Z");
+  assert.equal(time.midnight("2026-12-01", "America/New_York").toISOString(), "2026-12-01T05:00:00.000Z");
+  assert.equal(time.ymd("2026-12-31T20:00:00Z", "Asia/Dhaka"), "2027-01-01"); assert.equal(time.hour("2026-12-31T20:00:00Z", "Asia/Kolkata"), 1);
+  assert.equal(time.addDays("2026-02-28", 1), "2026-03-01"); assert.ok(!time.valid("Moon/Base"));
+  assert.equal(notifications.inQuiet({ quietFrom: "22:00", quietTo: "07:00" }, new Date("2026-12-01T17:00:00Z"), "Europe/London"), false);
+});
+
+test("secrets: envelope encryption, tampering, change of the master key", () => {
+  const load = (key, old = "") => { const out = require("child_process").execFileSync(process.execPath, ["-e", "const c=require('./src/lib/crypto');const [a,b]=JSON.parse(process.env.IN);const r={};try{r.plain=a&&c.decrypt(a)}catch(e){r.error=e.message}r.enc=b&&c.encrypt(b);r.id=c.keyId;try{r.rot=a&&c.rotate(a)}catch{}console.log('OUT'+JSON.stringify(r))"], { cwd: require("path").join(__dirname, ".."), env: { ...process.env, TOKEN_ENC_KEY: key, TOKEN_ENC_KEYS_OLD: old, IN: JSON.stringify(load.in) } }).toString(); return JSON.parse(out.slice(out.indexOf("OUT") + 3)); };
+  const K1 = "a".repeat(64), K2 = "b".repeat(64);
+  load.in = [null, "টোকেন"]; const { enc, id } = load(K1);
+  assert.ok(enc.startsWith("enc:v2:" + id + ":") && !enc.includes("টোকেন"));
+  load.in = [enc, null];
+  assert.equal(load(K1).plain, "টোকেন");
+  assert.match(load(K2).error, /can't be read/);
+  const turned = load(K2, K1);
+  assert.equal(turned.plain, "টোকেন", "the old key still reads"); assert.notEqual(turned.rot, enc);
+  load.in = [turned.rot, null];
+  assert.equal(load(K2).plain, "টোকেন", "after the rotation the old key is not needed");
+  assert.equal(enc.split(":").slice(-1)[0], turned.rot.split(":").slice(-1)[0], "only the data key was locked again");
+  load.in = [enc.slice(0, -4) + "0000", null];
+  assert.match(load(K1).error, /can't be read/, "changed data is noticed");
+});
+
+test("log lines: JSON with the shop, the person and the request, without secrets", () => {
+  const log = require("../src/lib/log"), { runTenant } = require("../src/lib/tenant");
+  const x = runTenant("shop1", () => log.line("warn", "web", ["call %s", "https://g/x?access_token=EAAB123456789&y=1"]), { actor: { id: "u9" }, requestId: "r1" });
+  assert.deepEqual([x.level, x.service, x.tenantId, x.userId, x.requestId], ["warn", "web", "shop1", "u9", "r1"]);
+  assert.ok(!x.msg.includes("EAAB") && x.msg.includes("[hidden]"));
+});
+
+test("answers: counts, days and policies have to be in the facts; live values are filled in by code", () => {
+  const facts = "Delivery 3 to 5 days, stock: 4 in stock, returns within 7 days, cash on delivery";
+  assert.deepEqual(V.unsupported("Only 4 pcs left. Delivery takes 3-5 days.", facts), []);
+  assert.equal(V.unsupported("৯টি আছে।", facts).length, 1); assert.equal(V.unsupported("You get it in 2 days", facts).length, 1);
+  assert.equal(V.unsupported("We have free delivery.", facts).length, 1); assert.deepEqual(V.unsupported("Sorry, there is no free delivery.", facts), []);
+  assert.equal(V.unsupported("It comes with a warranty.", facts).length, 1); assert.deepEqual(V.unsupported("Do you want to return it?", facts), []);
+  assert.deepEqual(V.inject("{{return_days}} days, {{stock:p1}} left, {{nope}}", { return_days: 7, "stock:p1": 3 }), { text: "7 days, 3 left, ", missing: ["nope"] });
+});
+
+test("suggestions: what is asked, and the budget", () => {
+  const r = require("../src/services/recommend");
+  for (const t of ["৩০০০ টাকার মধ্যে কী আছে? বাজেট কম", "suggest something under 500", "konta valo hobe", "similar to this"]) assert.ok(r.asksForSuggestion(t), t);
+  for (const t of ["দাম কত?", "I want to order", "where is my parcel"]) assert.ok(!r.asksForSuggestion(t), t);
+  assert.equal(r.budgetIn("৩,০০০ টাকার মধ্যে"), 3000); assert.equal(r.budgetIn("under 500 please"), 500); assert.equal(r.budgetIn("budget 1200"), 1200);
+});
+
+test("high-value or risky orders go to a person, only general questions are cached", () => {
+  const a = require("../src/services/agent");
+  assert.match(a.handoffReasonFor({ orderNo: "1", total: 30000 }, { commerce: { highValueOver: 20000 } }), /High-value/);
+  assert.match(a.handoffReasonFor({ orderNo: "1", total: 10, risk: { level: "Critical", score: 90 } }, {}), /Critical-risk/);
+  assert.equal(a.handoffReasonFor({ orderNo: "1", total: 10, risk: { level: "Medium" } }, { commerce: { highValueOver: 0 } }), null);
+  assert.ok(a.canCache({ items: [] }, "How long does delivery take?", {}));
+  for (const [d, t, c] of [[{ items: [1] }, "How long does delivery take?", {}], [{}, "where is my order", {}], [{}, "How long does delivery take?", { lastProductIds: ["x"] }], [{}, "call 01711111111 about delivery", {}]]) assert.ok(!a.canCache(d, t, c), t);
+});
+
+test("media: what Instagram and Facebook take is known before scheduling", () => {
+  const m = require("../src/services/mediaRules"), img = (w, h, more = {}) => ({ name: "a", kind: "image", mimeType: "image/jpeg", size: 1e5, width: w, height: h, ...more }), vid = (s, more = {}) => ({ name: "v", kind: "video", mimeType: "video/mp4", size: 1e6, width: 1080, height: 1920, durationSec: s, ...more });
+  assert.deepEqual(m.problems("Instagram", [img(1080, 1080)]), []); assert.deepEqual(m.problems("Instagram", [img(1080, 1350)]), []); assert.deepEqual(m.problems("Instagram", [vid(30)]), []);
+  for (const [x, re] of [[img(1080, 1920), /shape/], [img(2000, 500), /shape/], [img(200, 200), /pixels wide/], [img(1080, 1080, { mimeType: "image/png" }), /PNG/], [img(1080, 1080, { size: 9e6 }), /bigger/], [vid(1), /seconds/], [vid(1000), /seconds/], [vid(30, { mimeType: "video/webm" }), /WEBM/]]) assert.match(m.problems("Instagram", [x]).join(), re);
+  assert.deepEqual(m.problems("Facebook", [img(2000, 500, { mimeType: "image/png" })]), []);
+  assert.match(m.problems("Instagram", Array(11).fill(img(1080, 1080))).join(), /up to 10/);
+});
+
+test("numbers for Prometheus: the token, the format", async () => {
+  const x = require("../src/metrics");
+  assert.ok(x.allowed("Bearer " + "t".repeat(20), "t".repeat(20))); assert.ok(!x.allowed("Bearer " + "t".repeat(19), "t".repeat(20))); assert.ok(!x.allowed("", "")); assert.ok(!x.allowed("Bearer short", "short"));
+  x.inc("ai_requests_total", { task: 'a"b' }); x.observe("ai_request_seconds", { task: "t" }, 0.3);
+  const text = await x.text("web");
+  assert.match(text, /mf_ai_requests_total\{task="a_b"\} 1/); assert.match(text, /mf_ai_request_seconds_bucket\{task="t",le="0.5"\} 1/);
+});
+
+// vLLM and the llama.cpp server speak the same format; these servers answer like they do
+test("vLLM and llama.cpp adapters: chat with a schema, tools, pictures, embeddings, speech, health, errors", async () => {
+  const http = require("http"), { adapterFor } = require("../src/ai/providers"), seen = [];
+  const server = http.createServer((req, res) => {
+    const chunks = []; req.on("data", (c) => chunks.push(c)); req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString(); let body = null; try { body = JSON.parse(raw); } catch { /* a file */ }
+      seen.push([req.url, body, req.headers["content-type"] || ""]);
+      const send = (o, status = 200) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(o)); };
+      if (req.url === "/v1/models") return send({ data: [{ id: "qwen" }] });
+      if (req.url === "/v1/embeddings") return send({ data: body.input.map((_, i) => ({ embedding: [i, 1] })) });
+      if (req.url === "/v1/audio/transcriptions") return send({ text: " হ্যালো " });
+      if (body.model === "busy") return send({ error: { message: "queue full" } }, 503);
+      if (body.tools) return send({ choices: [{ message: { content: null, tool_calls: [{ id: "1", type: "function", function: { name: "f", arguments: "{}" } }] } }] });
+      send({ choices: [{ message: { content: '<think>hm</think>{"ok":true}' } }], usage: { prompt_tokens: 5, completion_tokens: 7 }, timings: { prompt_ms: 12, predicted_per_second: 33 } });
+    });
+  });
+  await new Promise((ok) => server.listen(0, ok));
+  try {
+    for (const kind of ["vllm", "llamacpp"]) {
+      const a = adapterFor({ kind, baseUrl: "http://127.0.0.1:" + server.address().port + "/v1/" }), schema = { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] };
+      const r = await a.chat({ model: "qwen", messages: [{ role: "user", content: "x" }], schema });
+      assert.deepEqual([r.text, r.inputTokens, r.outputTokens, r.firstTokenMs, r.tokensPerSec], ['{"ok":true}', 5, 7, 12, 33]);
+      assert.deepEqual(seen.at(-1)[1].response_format, { type: "json_schema", json_schema: { name: "answer", schema } });
+      await a.chat({ model: "qwen", messages: [{ role: "user", content: "x" }], json: true }); assert.deepEqual(seen.at(-1)[1].response_format, { type: "json_object" });
+      assert.equal((await a.chat({ model: "qwen", messages: [{ role: "user", content: "x" }], tools: [{ type: "function" }] })).toolCalls[0].function.name, "f");
+      await a.chat({ model: "qwen", messages: [{ role: "user", content: "what" }], images: ["data:image/png;base64,AA"] }); assert.equal(seen.at(-1)[1].messages[0].content[1].type, "image_url");
+      assert.deepEqual(await a.embed({ model: "e", input: ["a", "b"] }), [[0, 1], [1, 1]]);
+      assert.equal(await a.transcribe({ model: "w", bytes: Buffer.from("x"), type: "audio/ogg" }), "হ্যালো"); assert.match(seen.at(-1)[2], /multipart/);
+      assert.deepEqual(await a.health(), { ok: true, models: ["qwen"] });
+      await assert.rejects(a.chat({ model: "busy", messages: [{ role: "user", content: "x" }] }), (e) => e.overload === true && /queue full/.test(e.message));
+      const gone = adapterFor({ kind, baseUrl: "http://127.0.0.1:9" });
+      assert.equal((await gone.health()).ok, false); await assert.rejects(gone.chat({ model: "q", messages: [] }), (e) => e.aiDown === true);
+    }
+    assert.equal(adapterFor({ kind: "paid", baseUrl: "https://api.example" }), null, "a paid service is never made here");
+  } finally { server.close(); }
+});
+
+test("every page of the menu has a file and an export; every button of a new screen has a handler", () => {
+  const fs = require("fs"), path = require("path"), dir = path.join(__dirname, "..", "public", "js");
+  const app = fs.readFileSync(path.join(dir, "app.js"), "utf8");
+  for (const [, page, file, name] of app.matchAll(/"?([\w-]+)"?: \["(\w+)", "(\w+)"\]/g)) assert.match(fs.readFileSync(path.join(dir, "pages", file + ".js"), "utf8"), new RegExp("export (async function|const|function) " + name + "\\b"), page);
+  for (const f of ["pages/calendar.js", "pages/library.js", "pages/ads.js", "pages/operations.js", "pages/comments.js"]) {
+    const s = fs.readFileSync(path.join(dir, f), "utf8");
+    for (const a of new Set([...s.matchAll(/btn\("(\w+)"/g), ...s.matchAll(/data-action="(\w+)"/g)].map((m) => m[1]))) assert.match(s, new RegExp("\\b" + a + "(:|,| \\}|\\()|\"" + a + "\"\\]?[,)\\]]"), f + ": " + a);
+  }
+});
+
+test("branch rights: a person with branches needs a location of them", async () => {
+  const p = require("../src/platform/permissions");
+  assert.deepEqual(p.branchFilter({ branchIds: [] }), {}); assert.deepEqual(p.branchFilter({ branchIds: ["b"] }), { branchId: { $in: ["b", null] } });
+  assert.equal(await p.branchWarehouses({ branchIds: [] }), null);
+  assert.throws(() => p.needBranch({ branchIds: ["b"] }, "c")); p.needBranch({ branchIds: ["b"] }, "b"); p.needBranch({ branchIds: ["b"] }, null);
+});

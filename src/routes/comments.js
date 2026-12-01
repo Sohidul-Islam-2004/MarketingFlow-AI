@@ -4,12 +4,13 @@ const crypto = require("crypto");
 const { Comment, SocialAccount } = require("../models");
 const { handle, fail } = require("../lib/errors");
 const engine = require("../services/comments");
+const { audit } = require("../platform/audit");
 
 const TABS = { needs_you: ["needs_human", "approval", "failed"], waiting: ["waiting"], replied: ["replied"], spam: ["spam"], all: null };
 
 router.get("/", handle(async (req, res) => {
   const statuses = TABS[req.query.tab || "needs_you"];
-  const q = { organizationId: req.org, ...(statuses ? { status: { $in: statuses } } : {}) };
+  const q = { organizationId: req.org, ...(["comment", "mention"].includes(req.query.kind) ? { kind: req.query.kind === "mention" ? "mention" : { $ne: "mention" } } : {}), ...(statuses ? { status: { $in: statuses } } : {}) };
   const [rows, needsYou] = await Promise.all([
     Comment.find(q).sort({ createdAt: -1 }).limit(200).lean(),
     Comment.countDocuments({ organizationId: req.org, status: { $in: TABS.needs_you } }),
@@ -59,7 +60,20 @@ router.post("/:id/hide", handle(async (req, res) => {
   res.json(c);
 }));
 
-router.post("/:id/delete", handle(async (req, res) => res.json(await engine.removeOnPlatform(req.org, await findComment(req), req.user.name))));
+router.post("/:id/delete", handle(async (req, res) => {
+  const c = await findComment(req);
+  if (c.kind === "mention") throw fail(400, "Somebody else's post can't be deleted. Report it instead.");
+  const r = await engine.removeOnPlatform(req.org, c, req.user.name);
+  await audit(req.org, "comment.deleted", { entity: "Comment", entityId: c._id, actor: req.user, summary: `${c.fromName}: ${c.message.slice(0, 80)}` });
+  res.json(r);
+}));
+router.post("/:id/report", handle(async (req, res) => {
+  const c = await findComment(req);
+  if (!String(req.body.reason || "").trim()) throw fail(400, "Write why");
+  const r = await engine.report(req.org, c, req.user.name, req.body.reason);
+  await audit(req.org, "comment.reported", { entity: "Comment", entityId: c._id, actor: req.user, summary: String(req.body.reason).slice(0, 200) });
+  res.json(r);
+}));
 
 // Simulator: runs the whole engine without Facebook
 router.post("/simulate", handle(async (req, res) => {

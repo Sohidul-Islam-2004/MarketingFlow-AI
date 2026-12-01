@@ -7,6 +7,7 @@ const approvals = require("../platform/approvals");
 const { productsIn } = require("../lib/productMatch");
 const { priceOf, fullPriceOf } = require("./stock");
 const { activeOffer } = require("../lib/offer");
+const time = require("../lib/time");
 
 const textOf = (i) => [i.text, (i.hashtags || []).join(" "), i.firstComment].filter(Boolean).join("\n");
 const stamp = (i) => crypto.createHash("sha1").update(`${textOf(i)}|${(i.mediaIds || []).join()}|${(i.assetIds || []).join()}|${(i.targets || []).map((t) => t.accountId).join()}`).digest("hex");
@@ -78,9 +79,9 @@ function afterEdit(item) {
 async function conflicts(org, item, when) {
   const ids = item.targets.map((t) => t.accountId);
   const near = await ContentItem.find({ organizationId: org, _id: { $ne: item._id }, status: "Scheduled", "targets.accountId": { $in: ids }, scheduledAt: { $gte: new Date(when - 2 * 3600e3), $lte: new Date(+when + 2 * 3600e3) } }).select("title scheduledAt").lean();
-  const out = near.map((n) => `"${n.title}" is already planned at ${n.scheduledAt.toISOString().slice(11, 16)} UTC`);
-  const hour = new Date(+when + 6 * 3600e3).getUTCHours();
-  if (hour < 7) out.push("It is night for your customers (before 7:00)");
+  const tz = await time.tzOf(org);
+  const out = near.map((n) => `"${n.title}" is already planned at ${time.parts(n.scheduledAt, tz).hm}`);
+  if (time.hour(when, tz) < 7) out.push("It is night for your customers (before 7:00)");
   const day = await ContentItem.countDocuments({ organizationId: org, _id: { $ne: item._id }, "targets.accountId": { $in: ids }, scheduledAt: { $gte: new Date(when - 12 * 3600e3), $lte: new Date(+when + 12 * 3600e3) }, status: { $in: ["Scheduled", "Published"] } });
   if (day >= 3) out.push("More than 3 posts for this account in one day: try 1-2");
   return out;

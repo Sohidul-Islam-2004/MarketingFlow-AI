@@ -4,6 +4,7 @@
 import { get, post, put, del } from "./api.js";
 import { loading, withFace, esc, num, taka, table, empty, openModal, confirmBox, toast, options, onAction as listen, pill, dateTime, $ } from "./ui.js";
 import { t } from "./i18n.js";
+import { toInput, fromInput } from "./tz.js";
 import { session } from "./app.js";
 import { enter } from "./motion.js";
 
@@ -47,7 +48,7 @@ export function form(fields, v = {}) {
     if (f.type === "list") return `<div class="${cls}">${label}<input name="${f.name}" value="${esc([].concat(x || []).join(", "))}" placeholder="${esc(f.placeholder || "a, b, c")}" ${req}>${hint}</div>`;
     if (f.type === "json") return `<div class="${cls}">${label}<textarea name="${f.name}" rows="${f.rows || 8}" class="mono">${esc(JSON.stringify(x || f.value || {}, null, 2))}</textarea>${hint}</div>`;
     const type = { money: "number", datetime: "datetime-local" }[f.type] || f.type || "text";
-    const shown = type === "date" && x ? String(x).slice(0, 10) : type === "datetime-local" && x ? new Date(new Date(x) - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : x;
+    const shown = type === "date" && x ? String(x).slice(0, 10) : type === "datetime-local" && x ? toInput(x) : x;
     return `<div class="${cls}">${label}<input type="${type}" name="${f.name}" value="${esc(shown)}" ${type === "number" ? 'step="any"' : ""} placeholder="${esc(f.placeholder || "")}" ${req}>${hint}</div>`;
   }).join("")}</div>`;
 }
@@ -59,7 +60,7 @@ export function readFields(data, fields) {
     if (f.type === "multi") v = data[f.name] || [];
     if (f.type === "list") v = String(v || "").split(/[,\n]/).map((x) => x.trim()).filter(Boolean);
     if (f.type === "json") { try { v = JSON.parse(v || "{}"); } catch { throw new Error(`${f.label || f.name}: not valid JSON`); } }
-    if (f.type === "datetime" && v) v = new Date(v).toISOString();
+    if (f.type === "datetime" && v) v = fromInput(v)?.toISOString() || null;
     if (["select", "date", "datetime"].includes(f.type) && v === "") v = f.nullable === false ? "" : null;
     if (f.name.includes(".")) { const [a, b] = f.name.split("."); (out[a] ||= {})[b] = v; } else out[f.name] = v;
   }

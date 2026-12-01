@@ -23,11 +23,12 @@ The first start downloads the AI models (about 5 GB, container `mf2-ollama-model
 | mf2-worker | queues and timers | private |
 | mf2-mongo, mf2-redis, mf2-minio | data, queues + cache, files | private |
 | mf2-ollama | self-hosted AI models | private (AI network) |
+| mf2-backup | daily backups into `./backups` (`BACKUP_DIR`), checked every week | private |
 | mf2-n8n, mf2-n8n-worker, mf2-n8n-postgres | workflows in queue mode (only with `ORCHESTRATION_ENGINE=n8n`) | http://localhost:5679 (this computer only) |
 
 The stack uses its own ports, so the older `marketingflow-ai` stack can run next to it. Its n8n is at 5678: **this** stack's n8n is at 5679.
 
-Every service has `restart: unless-stopped` and a health check, so it comes back after a crash and whenever Docker starts. For a restart of the computer, Docker itself has to start: Docker Desktop → Settings → General → *Start Docker Desktop when you sign in*. `mf2-web` and `mf2-worker` are also ended and started again when they hang (`docker/healthcheck.js`).
+Every service has `restart: always` and a health check, so it comes back after a crash and whenever Docker starts. For a restart of the computer, Docker itself has to start: Docker Desktop → Settings → General → *Start Docker Desktop when you sign in*. `mf2-web` and `mf2-worker` are also ended and started again when they hang (`docker/healthcheck.js`).
 
 ### Workflows: BullMQ or n8n
 
@@ -85,7 +86,10 @@ npm run test:admin    # live: the Super Admin portal (every address refuses othe
 npm run test:n8n      # live, ORCHESTRATION_ENGINE=n8n: queue mode, HMAC, all 36 workflows, AI lanes
 npm run test:bullmq   # live, ORCHESTRATION_ENGINE=bullmq: all 36 workflows without n8n, killed worker
 npm run test:resilience   # live: stops the AI server for a moment; cache isolation, model switching, no credits for failures
-npm run test:regression   # live: bugs that were found and fixed
+npm run test:regression   # live: bugs that were found and fixed, rights, screens' APIs, backups, metrics, two-step rule
+npm run test:meta     # in the worker container: ads, audiences, pixels, split tests, Instagram, mentions, catalogue against a fake Graph API
+npm run test:llamacpp # the llama.cpp adapter against a real llama.cpp server (CPU, 0.5B model, 400 MB the first time)
+npm run test:load     # live: 600 reads, bulk scheduling, webhook burst, orders for the last units, AI at the same time (LOAD_FACTOR=2 …)
 ```
 
 ## Where things are
@@ -94,9 +98,13 @@ npm run test:regression   # live: bugs that were found and fixed
 server.js / worker.js     web + API / background jobs
 src/lib/tenant.js         tenant isolation: every query is scoped, unscoped queries are refused
 src/ai/                   AI Gateway: registry, prompts, cache, credits, validation, benchmark; paidProvider.js = the only paid door
+src/lib/time.js, public/js/tz.js   every day, hour and month in the shop's timezone
+src/lib/outbound.js       calls per shop to Meta, WhatsApp, couriers, gateways; src/lib/log.js = JSON log lines; src/metrics.js = /metrics
+src/migrate.js            changes of saved data, each one once
 src/platform/             permissions, MFA, audit, queue, storage, events, approvals, notifications
 src/services/             business rules (orders, stock, payments, couriers, returns, risk, crm, leads, knowledge, support,
-                          agent, comments, studio, creative, ads, experiments, reports, social, governance…)
+                          agent, recommend, comments, studio, creative, ads + adsMeta (what is sent to Meta), metaCatalogue, mediaRules,
+                          experiments, reports, social, operations, governance…)
 src/routes/               URLs; internal.js = what n8n may call
 src/data/                 taxonomy + field templates, workflows, benchmark requests
 src/models/domains/       the collections of the bigger modules
@@ -110,7 +118,7 @@ public/js/kit.js          lists, forms, tabs for the pages in public/js/pages/
 
 - **Stock**: pending = reserved for a limited time; confirmed (or paid / shipped, Setup → Policies) = deducted; a return waits in quarantine until it is inspected. Reserve, deduct and release are transactions (`services/stock.js`).
 - **Money**: whole poisha inside (`lib/money.js`). Paid = verified by the gateway or by a person who saw the bank. Refunds need approval, big ones a two-step code.
-- **AI**: rules → cache → self-hosted model → validation (schema, language, amounts, claims) → template or person. Prices and stock come from the database. Credits are taken only for success.
+- **AI**: rules and the shop's own templates → cache → self-hosted model → validation (schema, language, amounts, stock counts, days, policies, claims) → template or person. Prices and stock come from the database. Credits are taken only for success.
 - **Benchmark gate** (`AI_BENCHMARK_GATE=on`): a module uses a model only after its family passed. Off = test only.
 - **Paid AI**: no keys in `.env`. A Super Admin with a fresh code gives a capped, expiring authorisation. `npm run check:paid-ai` fails the build otherwise.
 - **n8n** orders steps; the backend owns tokens, guardrails and every outside call. n8n down: the same steps run in the worker.

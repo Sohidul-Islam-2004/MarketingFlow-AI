@@ -112,7 +112,7 @@ async function sync(org, sourceId) {
     Object.assign(s, { status: "ready", hash: h, lastSyncAt: new Date(), error: "" });
     await s.save();
     if (added || gone.length) await notify(org, "Knowledge needs your review", `${added} new facts${gone.length ? `, ${gone.length} may be outdated` : ""} from ${s.title}`, "knowledge");
-    await gateway.invalidate(org, "knowledge");
+    await gateway.invalidate(org, "knowledge", "support");
     return { added, outdated: gone.length };
   } catch (e) {
     Object.assign(s, { status: "failed", error: e.message, lastSyncAt: new Date() });
@@ -156,14 +156,14 @@ async function approve(org, id, user) {
   Object.assign(item, { status: "approved", approvedBy: user.name, approvedAt: new Date() });
   await item.save();
   await index(org, item);
-  await gateway.invalidate(org, "knowledge");
+  await gateway.invalidate(org, "knowledge", "support");
   return item.toObject();
 }
 async function reject(org, id, user) {
   const item = await KnowledgeItem.findOneAndUpdate({ _id: id, organizationId: org }, { status: "rejected", approvedBy: user.name, approvedAt: new Date() }, { new: true }).lean();
   if (!item) throw fail(404, "Fact not found");
   await KnowledgeChunk.deleteMany({ organizationId: org, itemId: id });
-  await gateway.invalidate(org, "knowledge");
+  await gateway.invalidate(org, "knowledge", "support");
   return item;
 }
 async function save(org, { id, topic, title, text, expiresAt }, user) {

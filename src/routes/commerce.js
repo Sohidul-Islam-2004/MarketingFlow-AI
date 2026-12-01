@@ -8,7 +8,7 @@ const { crud } = require("../lib/crud");
 const { nextNumber } = require("../lib/tx");
 const Money = require("../lib/money");
 const { tenantRoute, runSystem } = require("../lib/tenant");
-const { need, can } = require("../platform/permissions");
+const { need, can, branchFilter, branchOf, branchWarehouses, needWarehouse, needOrder } = require("../platform/permissions");
 const { audit } = require("../platform/audit");
 const storage = require("../platform/storage");
 const taxonomy = require("../services/taxonomy");
@@ -16,6 +16,7 @@ const stock = require("../services/stock");
 const orders = require("../services/orders");
 const payments = require("../services/payments");
 const couriers = require("../services/couriers");
+const metaCatalogue = require("../services/metaCatalogue");
 const returns = require("../services/returns");
 const risk = require("../services/risk");
 const crm = require("../services/crm");
@@ -24,6 +25,7 @@ const support = require("../services/support");
 const knowledge = require("../services/knowledge");
 const metrics = require("../services/metrics2");
 const agent = require("../services/agent");
+const { recommend } = require("../services/recommend");
 
 const upload = [multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024 } }).single("file"), tenantRoute];
 const own = (req, id) => ({ _id: id, organizationId: req.org });
@@ -79,7 +81,7 @@ catalogue.post("/quotations/:id/order", handle(async (req, res) => {
   res.json(o);
 }));
 catalogue.get("/sync", handle(async (req, res) => res.json(await M.CatalogueSync.find({ organizationId: req.org }).lean())));
-catalogue.put("/sync", handle(async (req, res) => { const FIELDS = ["name", "price", "stock", "images", "description"]; const truth = Object.fromEntries(FIELDS.map((f) => [f, ["website", "erp", "here"].includes(req.body.fieldTruth?.[f]) ? req.body.fieldTruth[f] : "here"])); res.json(await M.CatalogueSync.findOneAndUpdate({ organizationId: req.org, source: String(req.body.source || "website") }, { fieldTruth: truth }, { upsert: true, new: true }).lean()); }));
+catalogue.put("/sync", handle(async (req, res) => { const FIELDS = ["name", "price", "stock", "images", "description"]; const truth = Object.fromEntries(FIELDS.map((f) => [f, ["website", "erp", "here", "meta", "ask"].includes(req.body.fieldTruth?.[f]) ? req.body.fieldTruth[f] : "here"])); res.json(await M.CatalogueSync.findOneAndUpdate({ organizationId: req.org, source: String(req.body.source || "website") }, { fieldTruth: truth }, { upsert: true, new: true }).lean()); }));
 // ERP / POS push: { source, rows: [{ sku, price?, stock? }] }. The field's source of truth decides; the rest is listed as a conflict.
 catalogue.post("/sync/push", handle(async (req, res) => {
   const source = String(req.body.source || "erp");
@@ -96,9 +98,18 @@ catalogue.post("/sync/push", handle(async (req, res) => {
       if (cfg.fieldTruth?.stock === source) { try { await stock.adjust(req.org, p._id, v._id, Number(r.stock) - v.available, "correction", `sync ${source}`, { by: source }); changed++; } catch (e) { conflicts.push({ sku: r.sku, field: "stock", ours: v.available, theirs: r.stock, note: e.message }); } } else { conflicts.push({ sku: r.sku, field: "stock", ours: v.available, theirs: r.stock }); await M.StockDiscrepancy.findOneAndUpdate({ organizationId: req.org, variantId: v._id, status: "open" }, { productId: p._id, label: `${p.name} ${v.name}`, source, ours: v.available, theirs: Number(r.stock) }, { upsert: true }); }
     }
   }
+  for (const c of conflicts.slice(0, 200)) { const p = c.field !== "sku" ? await M.Product.findOne({ organizationId: req.org, "variants.sku": String(c.sku) }).select("name variants").lean() : null; await metaCatalogue.conflict(req.org, { source, sku: String(c.sku), field: c.field, ours: c.ours, theirs: c.note && c.field === "sku" ? c.note : c.theirs, productId: p?._id, variantId: p?.variants.find((v) => v.sku === String(c.sku))?._id, label: p?.name || String(c.sku) }); }
   await M.CatalogueSync.updateOne({ organizationId: req.org, source }, { lastRunAt: new Date(), conflicts: conflicts.slice(0, 200), status: conflicts.length ? "conflicts" : "ok" }, { upsert: true });
   res.json({ changed, conflicts });
 }));
+
+// Meta catalogue + every difference that waits for a person
+catalogue.get("/meta", handle(async (req, res) => res.json({ config: await metaCatalogue.config(req.org), fields: metaCatalogue.FIELDS, defaults: metaCatalogue.DEFAULT_TRUTH })));
+catalogue.get("/meta/catalogues", handle(async (req, res) => res.json(await metaCatalogue.catalogues(req.org))));
+catalogue.put("/meta", handle(async (req, res) => res.json(await metaCatalogue.save(req.org, req.body))));
+catalogue.post("/meta/sync", handle(async (req, res) => res.json(await metaCatalogue.sync(req.org))));
+catalogue.get("/conflicts", handle(async (req, res) => res.json(await M.CatalogueConflict.find({ organizationId: req.org, status: req.query.status === "resolved" ? "resolved" : "open" }).sort({ seenAt: -1, createdAt: -1 }).limit(300).lean())));
+catalogue.post("/conflicts/:id/resolve", handle(async (req, res) => { const c = await metaCatalogue.resolveConflict(req.org, req.params.id, req.body, req.user); await audit(req.org, "catalogue.conflict", { entity: "CatalogueConflict", entityId: c._id, actor: req.user, summary: `${c.label || c.sku} ${c.field}: ${c.decision}`, before: { ours: c.ours, theirs: c.theirs } }); res.json(c); }));
 
 /* ---------- /api/regulated ---------- */
 const regulated = express.Router();
@@ -121,17 +132,19 @@ regulated.post("/prescriptions/:id/decide", handle(async (req, res) => {
 /* ---------- /api/inventory ---------- */
 const inventory = express.Router();
 inventory.get("/", handle(async (req, res) => {
-  const [levels, warehouses, products, lots] = await Promise.all([M.StockLevel.find({ organizationId: req.org }).lean(), M.Warehouse.find({ organizationId: req.org }).lean(), M.Product.find({ organizationId: req.org, archived: { $ne: true } }).select("name variants lowStockAt alwaysAvailable imageUrl").lean(), M.StockDiscrepancy.countDocuments({ organizationId: req.org, status: "open" })]);
-  const rows = products.flatMap((p) => p.variants.map((v) => { const mine = levels.filter((l) => l.variantId === v._id); return { productId: p._id, variantId: v._id, name: p.name, variant: v.name === "Default" ? "" : v.name, sku: v.sku, onHand: v.onHand, reserved: v.reserved, available: v.available, low: !p.alwaysAvailable && v.available <= (p.lowStockAt ?? 5), locations: mine.map((l) => ({ warehouseId: l.warehouseId, warehouse: warehouses.find((w) => w._id === l.warehouseId)?.name, onHand: l.onHand, reserved: l.reserved, allocated: l.allocated, available: stock.free(l), quarantine: l.quarantine, damaged: l.damaged, repair: l.repair, supplierReturn: l.supplierReturn, reorderPoint: l.reorderPoint })) }; }));
+  const mine = await branchWarehouses(req);
+  const [levels, warehouses, products, lots] = await Promise.all([M.StockLevel.find({ organizationId: req.org, ...(mine ? { warehouseId: { $in: mine } } : {}) }).lean(), M.Warehouse.find({ organizationId: req.org, ...branchFilter(req) }).lean(), M.Product.find({ organizationId: req.org, archived: { $ne: true } }).select("name variants lowStockAt alwaysAvailable imageUrl").lean(), M.StockDiscrepancy.countDocuments({ organizationId: req.org, status: "open" })]);
+  const rows = products.flatMap((p) => p.variants.map((v) => { const here = levels.filter((l) => l.variantId === v._id); const n = mine ? { onHand: here.reduce((s, l) => s + l.onHand, 0), reserved: here.reduce((s, l) => s + l.reserved, 0), available: here.reduce((s, l) => s + stock.free(l), 0) } : v; return { productId: p._id, variantId: v._id, name: p.name, variant: v.name === "Default" ? "" : v.name, sku: v.sku, onHand: n.onHand, reserved: n.reserved, available: n.available, low: !p.alwaysAvailable && n.available <= (p.lowStockAt ?? 5), locations: here.map((l) => ({ warehouseId: l.warehouseId, warehouse: warehouses.find((w) => w._id === l.warehouseId)?.name, onHand: l.onHand, reserved: l.reserved, allocated: l.allocated, available: stock.free(l), quarantine: l.quarantine, damaged: l.damaged, repair: l.repair, supplierReturn: l.supplierReturn, reorderPoint: l.reorderPoint })) }; }));
   res.json({ rows, warehouses, discrepancies: lots });
 }));
-crud(inventory, "/warehouses", M.Warehouse, { fields: ["name", "branchId", "address", "isDefault", "active"], required: ["name"], after: async (d, req) => { if (d.isDefault) await M.Warehouse.updateMany({ organizationId: req.org, _id: { $ne: d._id } }, { isDefault: false }); }, canDelete: async (req) => { if (await M.StockLevel.exists({ organizationId: req.org, warehouseId: req.params.id, $or: [{ onHand: { $gt: 0 } }, { reserved: { $gt: 0 } }] })) throw fail(400, "Move the stock out first"); } });
-inventory.post("/adjust", handle(async (req, res) => { const b = req.body; if (!["restock", "damage", "correction", "count"].includes(b.reason)) throw fail(400, "Choose a reason"); res.json(await stock.adjust(req.org, b.productId, b.variantId, parseInt(b.change, 10), b.reason, String(b.note || ""), { warehouseId: b.warehouseId || null, by: req.user.name })); }));
-inventory.get("/ledger", handle(async (req, res) => { const q = { organizationId: req.org }; for (const k of ["productId", "variantId", "reason", "orderNo", "warehouseId"]) if (req.query[k]) q[k] = String(req.query[k]); res.json(await M.StockMovement.find(q).sort({ createdAt: -1 }).limit(500).lean()); }));
-inventory.get("/reservations", handle(async (req, res) => res.json(await M.StockReservation.find({ organizationId: req.org, status: req.query.status || "held" }).sort({ createdAt: -1 }).limit(300).lean())));
-inventory.get("/transfers", handle(async (req, res) => res.json(await M.StockTransfer.find({ organizationId: req.org }).sort({ createdAt: -1 }).limit(100).lean())));
+crud(inventory, "/warehouses", M.Warehouse, { scope: branchFilter, before: (d, req, old) => { if (!req.branchIds?.length) return; const b = d.branchId ?? old?.branchId; if (!b || !req.branchIds.includes(String(b))) throw fail(403, "Choose one of your branches", "NO_BRANCH"); }, fields: ["name", "branchId", "address", "isDefault", "active"], required: ["name"], after: async (d, req) => { if (d.isDefault) await M.Warehouse.updateMany({ organizationId: req.org, _id: { $ne: d._id } }, { isDefault: false }); }, canDelete: async (req) => { if (await M.StockLevel.exists({ organizationId: req.org, warehouseId: req.params.id, $or: [{ onHand: { $gt: 0 } }, { reserved: { $gt: 0 } }] })) throw fail(400, "Move the stock out first"); } });
+inventory.post("/adjust", handle(async (req, res) => { const b = req.body; if (!["restock", "damage", "correction", "count"].includes(b.reason)) throw fail(400, "Choose a reason"); await needWarehouse(req, b.warehouseId); res.json(await stock.adjust(req.org, b.productId, b.variantId, parseInt(b.change, 10), b.reason, String(b.note || ""), { warehouseId: b.warehouseId || null, by: req.user.name })); }));
+inventory.get("/ledger", handle(async (req, res) => { const q = { organizationId: req.org }; for (const k of ["productId", "variantId", "reason", "orderNo", "warehouseId"]) if (req.query[k]) q[k] = String(req.query[k]); const mine = await branchWarehouses(req); if (mine) q.warehouseId = { $in: q.warehouseId ? mine.filter((x) => x === q.warehouseId) : mine }; res.json(await M.StockMovement.find(q).sort({ createdAt: -1 }).limit(500).lean()); }));
+inventory.get("/reservations", handle(async (req, res) => { const mine = await branchWarehouses(req); return res.json(await M.StockReservation.find({ organizationId: req.org, status: req.query.status || "held", ...(mine ? { warehouseId: { $in: mine } } : {}) }).sort({ createdAt: -1 }).limit(300).lean()); }));
+inventory.get("/transfers", handle(async (req, res) => { const mine = await branchWarehouses(req); return res.json(await M.StockTransfer.find({ organizationId: req.org, ...(mine ? { $or: [{ fromId: { $in: mine } }, { toId: { $in: mine } }] } : {}) }).sort({ createdAt: -1 }).limit(100).lean()); }));
 inventory.post("/transfers", handle(async (req, res) => {
   const { fromId, toId, lines = [] } = req.body;
+  await needWarehouse(req, fromId);
   if (fromId === toId || (await M.Warehouse.countDocuments({ organizationId: req.org, _id: { $in: [fromId, toId] }, active: true })) !== 2) throw fail(400, "Choose two different locations");
   const clean = lines.filter((l) => l.variantId && Number(l.qty) > 0).map((l) => ({ productId: l.productId, variantId: l.variantId, qty: Math.floor(Number(l.qty)) }));
   if (!clean.length) throw fail(400, "Add at least one product");
@@ -145,8 +158,8 @@ inventory.post("/transfers", handle(async (req, res) => {
   Object.assign(t, { status: "done", sentAt: new Date(), receivedAt: new Date() }); await t.save();
   res.json(t);
 }));
-crud(inventory, "/batches", M.Batch, { fields: ["productId", "variantId", "warehouseId", "batchNo", "expiresAt", "qty", "status"], required: ["productId", "variantId", "batchNo"], sort: { expiresAt: 1 } });
-inventory.get("/expiring", handle(async (req, res) => res.json(await M.Batch.find({ organizationId: req.org, status: "active", qty: { $gt: 0 }, expiresAt: { $ne: null, $lt: new Date(Date.now() + (Number(req.query.days) || 30) * 86400e3) } }).sort({ expiresAt: 1 }).lean())));
+crud(inventory, "/batches", M.Batch, { scope: async (req) => { const mine = await branchWarehouses(req); return mine ? { warehouseId: { $in: [...mine, null] } } : {}; }, before: async (d, req) => { if (d.warehouseId) await needWarehouse(req, d.warehouseId); }, fields: ["productId", "variantId", "warehouseId", "batchNo", "expiresAt", "qty", "status"], required: ["productId", "variantId", "batchNo"], sort: { expiresAt: 1 } });
+inventory.get("/expiring", handle(async (req, res) => res.json(await M.Batch.find({ organizationId: req.org, ...((m) => (m ? { warehouseId: { $in: [...m, null] } } : {}))(await branchWarehouses(req)), status: "active", qty: { $gt: 0 }, expiresAt: { $ne: null, $lt: new Date(Date.now() + (Number(req.query.days) || 30) * 86400e3) } }).sort({ expiresAt: 1 }).lean())));
 inventory.get("/serials", handle(async (req, res) => res.json(await M.SerialNumber.find({ organizationId: req.org, ...(req.query.q ? { serial: new RegExp(escapeRegex(req.query.q), "i") } : {}) }).sort({ createdAt: -1 }).limit(200).lean())));
 inventory.post("/serials", handle(async (req, res) => { const list = [].concat(req.body.serials || []).flatMap((s) => String(s).split(/[\s,]+/)).filter(Boolean); if (!list.length || !req.body.variantId) throw fail(400, "Write the serial numbers"); res.json(await M.SerialNumber.insertMany(list.map((serial) => ({ organizationId: req.org, productId: req.body.productId, variantId: req.body.variantId, serial, receivedAt: new Date() })))); }));
 inventory.post("/serials/sell", handle(async (req, res) => res.json(await stock.sellSerial(req.org, req.body.serial, req.body.orderNo, Number(req.body.warrantyMonths) || 0))));
@@ -154,6 +167,7 @@ crud(inventory, "/bundles", M.Bundle, { fields: ["productId", "name", "parts", "
 crud(inventory, "/suppliers", M.Supplier, { fields: ["name", "phone", "email", "address", "leadDays", "active"], required: ["name"], search: ["name", "phone"] });
 crud(inventory, "/requisitions", M.PurchaseRequisition, { fields: ["supplierId", "lines", "status", "expectedAt", "note"], before: async (d, req, old) => { if (old?.status === "received") throw fail(400, "Already received"); if (d.status === "received") throw fail(400, "Use Receive"); if (d.lines) d.total = (d.lines = rowsOf(d.lines)).reduce((t, l) => Money.add(t, Money.mul(l.cost || 0, l.qty || 0)), 0); if (!old) d.number = await nextNumber("pr", "PR-", 5, req.org); } });
 inventory.post("/requisitions/:id/receive", handle(async (req, res) => {
+  await needWarehouse(req, req.body.warehouseId);
   const before = await M.PurchaseRequisition.findOne(own(req, req.params.id)).lean();
   if (!before) throw fail(404, "Not found");
   for (const l of before.lines || []) { // checked before anything is booked
@@ -174,54 +188,61 @@ inventory.get("/discrepancies", handle(async (req, res) => res.json(await M.Stoc
 inventory.post("/discrepancies/:id/resolve", handle(async (req, res) => {
   const d = await M.StockDiscrepancy.findOne({ ...own(req, req.params.id), status: "open" });
   if (!d) throw fail(404, "Not found");
-  if (req.body.use === "theirs") { const p = await M.Product.findOne(own(req, d.productId)).lean(); const v = p?.variants.find((x) => x._id === d.variantId); if (v && d.theirs !== v.available) await stock.adjust(req.org, d.productId, d.variantId, d.theirs - v.available, "correction", `difference with ${d.source}`, { by: req.user.name }); }
+  if (req.body.use === "theirs") { if (req.branchIds?.length) throw fail(403, "A person with access to all branches has to do this", "NO_BRANCH"); const p = await M.Product.findOne(own(req, d.productId)).lean(); const v = p?.variants.find((x) => x._id === d.variantId); if (v && d.theirs !== v.available) await stock.adjust(req.org, d.productId, d.variantId, d.theirs - v.available, "correction", `difference with ${d.source}`, { by: req.user.name }); }
   Object.assign(d, { status: "resolved", resolvedBy: req.user.name, note: String(req.body.note || "") }); await d.save();
   res.json(d);
 }));
 
 /* ---------- /api/payments ---------- */
 const pay = express.Router();
-pay.get("/", handle(async (req, res) => res.json({ payments: await M.Payment.find({ organizationId: req.org, ...(req.query.status ? { status: String(req.query.status) } : {}) }).sort({ createdAt: -1 }).limit(200).lean(), refunds: await M.Refund.find({ organizationId: req.org }).sort({ createdAt: -1 }).limit(100).lean() })));
+pay.param("id", branchOf("Payment", "Refund"));
+pay.get("/", handle(async (req, res) => res.json({ payments: await M.Payment.find({ organizationId: req.org, ...branchFilter(req), ...(req.query.status ? { status: String(req.query.status) } : {}) }).sort({ createdAt: -1 }).limit(200).lean(), refunds: await M.Refund.find({ organizationId: req.org, ...branchFilter(req) }).sort({ createdAt: -1 }).limit(100).lean() })));
 pay.get("/gateways", handle(async (req, res) => res.json(await payments.gateways(req.org))));
 pay.put("/gateways", handle(async (req, res) => { need(req, "settings.edit"); await payments.saveGateway(req.org, req.body); res.json({ ok: true }); }));
-pay.post("/start", handle(async (req, res) => res.json(await payments.start(req.org, req.body))));
-pay.post("/confirm", handle(async (req, res) => res.json(await payments.confirmByHand(req.org, req.body, req.user))));
+pay.post("/start", handle(async (req, res) => { await needOrder(req, req.body.orderId); res.json(await payments.start(req.org, req.body)); }));
+pay.post("/confirm", handle(async (req, res) => { await needOrder(req, req.body.orderId); res.json(await payments.confirmByHand(req.org, req.body, req.user)); }));
 pay.post("/:id/verify", handle(async (req, res) => { if (!(await M.Payment.exists(own(req, req.params.id)))) throw fail(404, "Payment not found"); res.json(await payments.callback(req.params.id, req.body, "manual check")); }));
-pay.post("/refunds", handle(async (req, res) => res.json(await payments.refundRequest(req.org, req.body, req.user))));
-pay.post("/reconcile", handle(async (req, res) => res.json(await payments.reconcile(req.org, req.body))));
-pay.get("/reconciliations", handle(async (req, res) => res.json(await M.Reconciliation.find({ organizationId: req.org }).sort({ createdAt: -1 }).limit(50).lean())));
-pay.get("/revenue", handle(async (req, res) => { const days = Math.min(366, Number(req.query.days) || 30); const p = metrics.period(days); res.json(await payments.revenue(req.org, p.from, p.to)); }));
-pay.get("/due", handle(async (req, res) => res.json(await M.Order.find({ organizationId: req.org, paid: false, status: { $in: orders.AFTER_CONFIRM } }).select("orderNo customerName phone total paidAmount status createdAt").sort({ createdAt: 1 }).limit(300).lean())));
+pay.post("/refunds", handle(async (req, res) => { await needOrder(req, req.body.orderId); res.json(await payments.refundRequest(req.org, req.body, req.user)); }));
+const allBranches = (req) => { if (req.branchIds?.length) throw fail(403, "This needs access to all branches", "NO_BRANCH"); };
+pay.post("/reconcile", handle(async (req, res) => allBranches(req) || res.json(await payments.reconcile(req.org, req.body))));
+pay.get("/reconciliations", handle(async (req, res) => allBranches(req) || res.json(await M.Reconciliation.find({ organizationId: req.org }).sort({ createdAt: -1 }).limit(50).lean())));
+pay.get("/revenue", handle(async (req, res) => { const days = Math.min(366, Number(req.query.days) || 30); const p = metrics.period(days); allBranches(req); res.json(await payments.revenue(req.org, p.from, p.to)); }));
+pay.get("/due", handle(async (req, res) => res.json(await M.Order.find({ organizationId: req.org, ...branchFilter(req), paid: false, status: { $in: orders.AFTER_CONFIRM } }).select("orderNo customerName phone total paidAmount status createdAt").sort({ createdAt: 1 }).limit(300).lean())));
 crud(pay, "/tax-rules", M.TaxRule, { fields: ["name", "percent", "category", "inclusive", "active"], required: ["name"], before: (d) => { if (d.percent !== undefined && !(Number(d.percent) >= 0 && Number(d.percent) <= 100)) throw fail(400, "Percent must be 0 to 100"); } });
 
 /* ---------- /api/fulfilment ---------- */
 const fulfilment = express.Router();
-fulfilment.get("/", handle(async (req, res) => res.json({ shipments: await M.Shipment.find({ organizationId: req.org, ...(req.query.status ? { status: String(req.query.status) } : {}) }).sort({ createdAt: -1 }).limit(200).lean(), states: couriers.STATES, ready: await M.Order.find({ organizationId: req.org, status: { $in: ["confirmed", "processing", "packed"] } }).select("orderNo customerName district total status weightKg").sort({ createdAt: 1 }).limit(100).lean() })));
+fulfilment.param("id", branchOf("Shipment"));
+fulfilment.get("/", handle(async (req, res) => res.json({ shipments: await M.Shipment.find({ organizationId: req.org, ...branchFilter(req), ...(req.query.status ? { status: String(req.query.status) } : {}) }).sort({ createdAt: -1 }).limit(200).lean(), states: couriers.STATES, ready: await M.Order.find({ organizationId: req.org, ...branchFilter(req), status: { $in: ["confirmed", "processing", "packed"] } }).select("orderNo customerName district total status weightKg").sort({ createdAt: 1 }).limit(100).lean() })));
+// One view of delivery, returns and answers (Operations → Dashboard)
+fulfilment.get("/operations", handle(async (req, res) => res.json(await require("../services/operations").dashboard(req.org, { days: Math.max(1, Math.min(365, Number(req.query.days) || 30)), branch: branchFilter(req) }))));
 fulfilment.get("/couriers", handle(async (req, res) => res.json((await couriers.list(req.org)).map(({ credentials, ...c }) => c))));
 fulfilment.put("/couriers", handle(async (req, res) => { await couriers.save(req.org, req.body); res.json({ ok: true }); }));
-fulfilment.get("/quote/:orderId", handle(async (req, res) => { const o = await M.Order.findOne(own(req, req.params.orderId)).lean(); if (!o) throw fail(404, "Order not found"); res.json({ problems: couriers.addressProblems(o), options: (await couriers.choose(req.org, o)).map((x) => ({ key: x.courier.key, name: x.courier.name, cost: x.cost, days: x.courier.slaDays })) }); }));
-fulfilment.post("/shipments", handle(async (req, res) => res.json(await couriers.createShipment(req.org, req.body, req.user.name))));
+fulfilment.get("/quote/:orderId", handle(async (req, res) => { await needOrder(req, req.params.orderId); const o = await M.Order.findOne(own(req, req.params.orderId)).lean(); if (!o) throw fail(404, "Order not found"); res.json({ problems: couriers.addressProblems(o), options: (await couriers.choose(req.org, o)).map((x) => ({ key: x.courier.key, name: x.courier.name, cost: x.cost, days: x.courier.slaDays })) }); }));
+fulfilment.post("/shipments", handle(async (req, res) => { await needOrder(req, req.body.orderId); res.json(await couriers.createShipment(req.org, req.body, req.user.name)); }));
 fulfilment.get("/shipments/:id", handle(async (req, res) => { const s = await M.Shipment.findOne(own(req, req.params.id)).lean(); if (!s) throw fail(404, "Parcel not found"); res.json({ ...s, events: await M.TrackingEvent.find({ organizationId: req.org, shipmentId: s._id }).sort({ at: 1 }).lean() }); }));
 fulfilment.post("/shipments/:id/track", handle(async (req, res) => res.json(await couriers.trackOne(req.org, req.params.id))));
 fulfilment.post("/shipments/:id/status", handle(async (req, res) => res.json(await couriers.update(req.org, req.params.id, pick(req.body, ["status", "note"]), req.user.name))));
-fulfilment.post("/shipments/:id/cancel", handle(async (req, res) => res.json(await couriers.cancel(req.org, req.params.id, req.user.name))));
+fulfilment.post("/shipments/:id/cancel", handle(async (req, res) => res.json(await couriers.cancel(req.org, req.params.id, req.user.name, { byHand: req.body.byHand === true }))));
 fulfilment.get("/shipments/:id/label", handle(async (req, res) => res.type("html").send(await couriers.label(req.org, req.params.id))));
 
 /* ---------- /api/returns ---------- */
 const ret = express.Router();
-ret.get("/", handle(async (req, res) => res.json({ rows: await M.ReturnRequest.find({ organizationId: req.org, ...(req.query.status ? { status: String(req.query.status) } : {}) }).sort({ createdAt: -1 }).limit(200).lean(), conditions: returns.CONDITIONS, classes: returns.CLASSES })));
+ret.param("id", branchOf("ReturnRequest"));
+ret.get("/", handle(async (req, res) => res.json({ rows: await M.ReturnRequest.find({ organizationId: req.org, ...branchFilter(req), ...(req.query.status ? { status: String(req.query.status) } : {}) }).sort({ createdAt: -1 }).limit(200).lean(), conditions: returns.CONDITIONS, classes: returns.CLASSES })));
 ret.get("/analytics", handle(async (req, res) => res.json({ ...(await returns.analytics(req.org)), patterns: await risk.returnPatterns(req.org) })));
-ret.post("/", handle(async (req, res) => res.json(await returns.request(req.org, req.body, req.user.name))));
+ret.post("/", handle(async (req, res) => { await needOrder(req, req.body.orderId || (await M.Order.findOne({ organizationId: req.org, orderNo: String(req.body.orderNo || "").trim() }).select("_id").lean())?._id); res.json(await returns.request(req.org, req.body, req.user.name)); }));
 ret.post("/:id/decide", handle(async (req, res) => res.json(await returns.decide(req.org, req.params.id, { ...req.body, note: String(req.body.note || "") }, req.user))));
 ret.post("/:id/pickup", handle(async (req, res) => res.json(await returns.schedulePickup(req.org, req.params.id, req.body, req.user.name))));
 ret.post("/:id/receive", handle(async (req, res) => res.json(await returns.receive(req.org, req.params.id, req.user.name))));
 ret.post("/:id/inspect", handle(async (req, res) => res.json(await returns.inspect(req.org, req.params.id, req.body, req.user))));
 ret.post("/:id/finish", handle(async (req, res) => res.json(await returns.finish(req.org, req.params.id, req.body, req.user))));
-ret.post("/:id/dispute", handle(async (req, res) => res.json(await returns.dispute(req.org, req.params.id, String(req.body.note || "")))));
+ret.post("/:id/dispute", handle(async (req, res) => res.json(await returns.dispute(req.org, req.params.id, String(req.body.note || ""), { open: req.body.open !== false && req.body.open !== "false", user: req.user }))));
 
 /* ---------- /api/risk ---------- */
 const riskRoutes = express.Router();
-riskRoutes.get("/", handle(async (req, res) => res.json({ rows: await M.RiskAssessment.find({ organizationId: req.org, ...(req.query.all ? {} : { status: { $in: ["needs_review", "verify"] } }) }).sort({ score: -1, createdAt: -1 }).limit(200).lean(), rules: await risk.rulesOf(req.org) })));
+riskRoutes.param("id", branchOf("RiskAssessment"));
+riskRoutes.get("/", handle(async (req, res) => res.json({ rows: await M.RiskAssessment.find({ organizationId: req.org, ...branchFilter(req), ...(req.query.all ? {} : { status: { $in: ["needs_review", "verify"] } }) }).sort({ score: -1, createdAt: -1 }).limit(200).lean(), rules: await risk.rulesOf(req.org) })));
 riskRoutes.get("/analytics", handle(async (req, res) => res.json(await risk.analytics(req.org, Number(req.query.days) || 30))));
 riskRoutes.post("/:id/review", handle(async (req, res) => res.json(await risk.review(req.org, req.params.id, { decision: req.body.decision, note: String(req.body.note || ""), user: req.user }))));
 riskRoutes.put("/rules/:key", handle(async (req, res) => { need(req, "settings.edit"); const r = risk.RULES.find((x) => x.key === req.params.key); if (!r) throw fail(404, "Unknown rule"); await M.RiskRule.updateOne({ organizationId: req.org, key: r.key }, { name: r.name, weight: Math.max(0, Math.min(100, Number(req.body.weight) || 0)), enabled: req.body.enabled !== false, params: { ...r.params, ...(req.body.params || {}) } }, { upsert: true }); res.json({ ok: true }); }));
@@ -234,10 +255,18 @@ crmRoutes.get("/pipeline", handle(async (req, res) => {
   const rows = await M.Customer.find({ organizationId: req.org, mergedInto: null, $or: [{ stage: { $in: ["lead", "buyer"] } }, { pipelineStage: { $ne: "new" } }], ...(req.query.mine ? { assignedTo: req.user.id } : {}) }).sort({ score: -1 }).limit(400).select("name phone score pipelineStage source assignedTo updatedAt").lean();
   res.json({ stages: p.stages, rows });
 }));
-crmRoutes.get("/duplicates", handle(async (req, res) => res.json(await crm.duplicates(req.org))));
+crmRoutes.get("/duplicates", handle(async (req, res) => { const x = Number(req.query.threshold); res.json(await crm.duplicates(req.org, x >= 0.5 && x <= 1 ? x : null)); }));
+// Ready-made segments: a click adds one
+const PRESET_SEGMENTS = [
+  { name: "Win back", rules: [{ field: "lastOrderAt", op: "older_than_days", value: 90 }, { field: "orderCount", op: "gte", value: 1 }], retention: { on: false, channel: "whatsapp", template: "win_back", text: "আপনার জন্য নতুন কালেকশন এসেছে, {name}!", everyDays: 60 } },
+  { name: "Time to buy again", rules: [{ field: "repeatDue", op: "gte", value: 0.9 }, { field: "churnRisk", op: "ne", value: "high" }], retention: { on: false, channel: "whatsapp", template: "repeat_purchase", text: "{name}, আপনার {product} কি শেষ হয়ে এসেছে? আবার অর্ডার করতে লিখুন 😊", everyDays: 30 } },
+  { name: "VIP", rules: [{ field: "totalSpent", op: "gte", value: 20000 }], retention: { on: false, channel: "whatsapp", template: "vip", text: "{name}, আমাদের বিশেষ ক্রেতা হিসেবে আপনার জন্য নতুন কিছু আছে!", everyDays: 60 } },
+  { name: "First order only", rules: [{ field: "orderCount", op: "eq", value: 1 }, { field: "lastOrderAt", op: "older_than_days", value: 30 }], retention: { on: false, channel: "whatsapp", template: "second_order", text: "{name}, আপনার আগের {product} কেমন লাগলো? নতুন কালেকশন দেখতে লিখুন।", everyDays: 45 } },
+];
+crmRoutes.post("/segments/presets", handle(async (req, res) => { need(req, "customers.edit"); let added = 0; for (const p of PRESET_SEGMENTS) if (!(await M.Segment.exists({ organizationId: req.org, name: p.name }))) { await M.Segment.create({ ...p, organizationId: req.org, createdBy: req.user.id }); added++; } await crm.refreshSegments(req.org); res.json({ added }); }));
 crmRoutes.post("/merge", handle(async (req, res) => res.json(await crm.merge(req.org, req.body.keep, req.body.drop, "by hand", req.user.name))));
 crmRoutes.get("/fields", (req, res) => res.json(crm.SEGMENT_FIELDS));
-crud(crmRoutes, "/segments", M.Segment, { fields: ["name", "rules"], required: ["name"], before: (d) => { if (d.rules) crm.segmentQuery(d.rules); }, after: (d, req) => crm.refreshSegments(req.org) });
+crud(crmRoutes, "/segments", M.Segment, { fields: ["name", "rules", "retention"], required: ["name"], before: (d) => { if (d.rules) crm.segmentQuery(d.rules); if (d.retention) { const r = d.retention; if (!["whatsapp", "email"].includes(r.channel || "whatsapp")) throw fail(400, "Channel: whatsapp or email"); d.retention = { on: !!r.on, channel: r.channel || "whatsapp", template: String(r.template || "win_back").slice(0, 60), subject: String(r.subject || "").slice(0, 120), text: String(r.text || "").slice(0, 600), everyDays: Math.max(7, Math.min(365, Number(r.everyDays) || 60)) }; if (d.retention.on && !d.retention.text.trim()) throw fail(400, "Write the message"); } }, after: (d, req) => crm.refreshSegments(req.org) });
 crud(crmRoutes, "/follow-ups", M.FollowUp, { fields: ["customerId", "channel", "dueAt", "text", "status", "assignedTo"], required: ["customerId", "dueAt"], sort: { dueAt: 1 } });
 crud(crmRoutes, "/assignment-rules", M.AssignmentRule, { fields: ["name", "match", "userIds", "order", "active"], required: ["name"], sort: { order: 1 }, before: async (d, req) => { for (const id of d.userIds || []) if (!(await support.isMember(req.org, id))) throw fail(400, "Choose people of your team"); } });
 crmRoutes.post("/", handle(async (req, res) => res.json(await crm.upsert(req.org, { ...pick(req.body, ["name", "phone", "email", "district", "address"]), source: "manual" }))));
@@ -246,7 +275,7 @@ crmRoutes.put("/:id", handle(async (req, res) => { const d = pick(req.body, ["na
 crmRoutes.post("/:id/stage", handle(async (req, res) => res.json(await crm.moveStage(req.org, req.params.id, req.body.stage, req.user.name))));
 crmRoutes.post("/:id/activity", handle(async (req, res) => { if (!String(req.body.text || "").trim()) throw fail(400, "Write a note"); res.json(await M.Activity.create({ organizationId: req.org, customerId: req.params.id, kind: req.body.kind || "note", text: String(req.body.text).slice(0, 2000), by: req.user.name })); }));
 crmRoutes.post("/:id/consent", handle(async (req, res) => { const c = await M.Customer.findOne(own(req, req.params.id)).lean(); if (!c) throw fail(404, "Customer not found"); res.json(await crm.setConsent(req.org, { customerId: c._id, address: c.phone || c.email, channel: req.body.channel || "all", granted: !!req.body.granted, source: "staff", basis: String(req.body.basis || "") })); }));
-crmRoutes.get("/:id/export", handle(async (req, res) => { need(req, "data.export"); res.setHeader("Content-Disposition", 'attachment; filename="customer.json"'); res.json(await crm.profile(req.org, req.params.id)); }));
+crmRoutes.get("/:id/export", handle(async (req, res) => { need(req, "data.export"); const p = await crm.profile(req.org, req.params.id); await audit(req.org, "customer.export", { entity: "Customer", entityId: p._id, actor: req.user, ip: req.ip, requestId: req.requestId, summary: "all data of one customer" }); res.setHeader("Content-Disposition", 'attachment; filename="customer.json"'); res.json(p); }));
 
 /* ---------- /api/leads ---------- */
 const leadRoutes = express.Router();
@@ -285,15 +314,7 @@ crud(supportRoutes, "/sla", M.SlaPolicy, { fields: ["name", "priority", "firstRe
 crud(supportRoutes, "/quick-answers", M.CannedReply, { fields: ["title", "keywords", "question", "answer", "intent", "active"], required: ["title", "answer"] });
 crud(supportRoutes, "/auto-reply", M.AutoReplyRule, { fields: ["channel", "intent", "mode", "threshold"], required: ["mode"], before: (d) => { if (d.mode && !["off", "suggest", "auto"].includes(d.mode)) throw fail(400, "Choose off, suggest or auto"); d.channel ||= "*"; d.intent ||= "*"; } });
 supportRoutes.get("/agents", handle(async (req, res) => { const ms = await M.Membership.find({ organizationId: req.org, status: "active" }).lean(); const us = await runSystem(() => M.User.find({ $or: [{ _id: { $in: ms.map((m) => m.userId) } }, { organizationId: req.org }] }).select("name").lean()); res.json(us.map((u) => ({ _id: u._id, name: u.name, online: ms.find((m) => m.userId === u._id)?.online ?? true }))); }));
-supportRoutes.get("/recommend", handle(async (req, res) => {
-  // Sales assistant: rule filters only (in stock, active, budget, category, attributes); FR-COM-SA-01
-  const budget = Number(req.query.budget) || 0;
-  const rows = (await M.Product.find({ organizationId: req.org, archived: { $ne: true }, status: { $ne: "draft" }, ...(req.query.category ? { category: String(req.query.category) } : {}) }).lean()).filter((p) => p.alwaysAvailable || p.variants.some((v) => v.available > 0)).map((p) => ({ _id: p._id, name: p.name, category: p.category, price: Math.min(...p.variants.map((v) => stock.priceOf(p, v))), imageUrl: p.imageUrl })).filter((p) => !budget || p.price <= budget);
-  const base = req.query.productId ? await M.Product.findOne(own(req, req.query.productId)).lean() : null;
-  const sold = base ? await M.Order.aggregate([{ $match: { organizationId: req.org, "items.productId": base._id, status: { $ne: "cancelled" } } }, { $unwind: "$items" }, { $match: { "items.productId": { $ne: base._id } } }, { $group: { _id: "$items.productId", n: { $sum: 1 } } }, { $sort: { n: -1 } }, { $limit: 5 }]) : [];
-  const price = base ? stock.priceOf(base, base.variants[0]) : 0;
-  res.json({ matches: rows.sort((a, b) => b.price - a.price).slice(0, 12), crossSell: sold.map((s) => rows.find((r) => r._id === s._id)).filter(Boolean), upsell: base ? rows.filter((r) => r._id !== base._id && r.category === base.category && r.price > price && r.price <= price * 1.6).slice(0, 5) : [] });
-}));
+supportRoutes.get("/recommend", handle(async (req, res) => res.json(await recommend(req.org, { budget: Number(req.query.budget) || 0, category: req.query.category || "", productId: req.query.productId || "", text: String(req.query.text || "") })))); // rules only (FR-COM-SA-01)
 supportRoutes.post("/test-answer", handle(async (req, res) => { const text = String(req.body.text || ""); res.json({ quick: await support.cannedAnswer(req.org, text), direct: await agent.directAnswer(req.org, await agent.aiSettings(req.org), text, { items: [] }), knowledge: await knowledge.search(req.org, text) }); }));
 
 /* ---------- /api/knowledge ---------- */

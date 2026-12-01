@@ -22,17 +22,37 @@ async function setProductPhoto(org, productId, dataUrl) {
   const product = await Product.findOne({ _id: productId, organizationId: org });
   if (!product) throw fail(404, "Product not found");
   const url = await savePhoto(org, dataUrl, { kind: "product", productId });
-  await removeProductPhoto(org, product, url);
+  const old = product.imageUrl;
+  product.images = [url, ...picturesOf(product).filter((x) => x !== old)];
   product.imageUrl = url;
+  await dropFile(org, productId, old);
   await product.save();
   return url;
 }
 
-// Deletes the product's saved photos (except keepUrl)
-async function removeProductPhoto(org, product, keepUrl = null) {
-  const keep = keepUrl ? keepUrl.split("/").pop() : null;
-  const ids = (await Photo.find({ organizationId: org, productId: product._id }).select("_id").lean()).map((p) => p._id).filter((id) => id !== keep);
-  if (ids.length) await Photo.deleteMany({ _id: { $in: ids } });
+/* ---------- several pictures of one product: the first one is the cover ---------- */
+const MAX_PICTURES = 10;
+const picturesOf = (p) => [...new Set([p.imageUrl, ...(p.images || [])].filter(Boolean))];
+const dropFile = async (org, productId, url) => { if (String(url || "").startsWith("/photos/")) await Photo.deleteOne({ _id: url.split("/").pop(), organizationId: org, productId }); };
+async function addPicture(org, productId, dataUrl) {
+  const product = await Product.findOne({ _id: productId, organizationId: org });
+  if (!product) throw fail(404, "Product not found");
+  const now = picturesOf(product);
+  if (now.length >= MAX_PICTURES) throw fail(400, `At most ${MAX_PICTURES} pictures per product`);
+  const url = await savePhoto(org, dataUrl, { kind: "product", productId });
+  Object.assign(product, { images: [...now, url], imageUrl: now[0] || url });
+  await product.save();
+  return product.images;
+}
+// The new order, or fewer pictures: only pictures the product already has
+async function setPictures(org, productId, urls) {
+  const product = await Product.findOne({ _id: productId, organizationId: org });
+  if (!product) throw fail(404, "Product not found");
+  const now = picturesOf(product), next = [...new Set([].concat(urls || []).map(String))].filter((u) => now.includes(u));
+  Object.assign(product, { images: next, imageUrl: next[0] || "" });
+  await product.save();
+  for (const u of now.filter((x) => !next.includes(x))) await dropFile(org, productId, u);
+  return next;
 }
 
 // GET /photos/:id  (public: Facebook and Instagram download it from here)
@@ -57,4 +77,4 @@ async function sweepChatPhotos() {
   await Photo.deleteMany({ kind: "chat", createdAt: { $lt: new Date(Date.now() - CHAT_PHOTO_DAYS * 86400e3) } });
 }
 
-module.exports = { savePhoto, setProductPhoto, removeProductPhoto, servePhoto, publicPhotoUrl, sweepChatPhotos };
+module.exports = { savePhoto, setProductPhoto, addPicture, setPictures, picturesOf, servePhoto, publicPhotoUrl, sweepChatPhotos };

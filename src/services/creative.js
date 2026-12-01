@@ -2,7 +2,7 @@
 // logo and product photos, then rendered to PNG here. No AI image service is called.
 const crypto = require("crypto");
 const browser = require("../lib/browser");
-const { CreativeTemplate, CreativeAsset, CreativeVariant, Photo, Product } = require("../models");
+const { CreativeTemplate, CreativeAsset, CreativeVariant, CreativePreset, Photo, Product } = require("../models");
 const { fail } = require("../lib/errors");
 const storage = require("../platform/storage");
 const studio = require("./studio");
@@ -17,6 +17,18 @@ const PRESETS = {
   landscape: { name: "Link 1.91:1", width: 1200, height: 628, safe: { top: 6, bottom: 6 } },
   cover: { name: "Page cover", width: 1640, height: 624, safe: { top: 8, bottom: 8 } },
 };
+// The built-in sizes plus the shop's own (FR-MKT-CRE-04)
+async function presetsOf(org) {
+  const own = await CreativePreset.find({ organizationId: org, active: true }).lean();
+  return { ...PRESETS, ...Object.fromEntries(own.map((p) => [p.key, { name: p.name, width: p.width, height: p.height, safe: { top: p.safeTop, bottom: p.safeBottom }, format: p.format, own: true, _id: p._id }])) };
+}
+function checkPreset(d) {
+  if (d.key !== undefined && (!/^[a-z0-9_]{2,30}$/.test(d.key) || PRESETS[d.key])) throw fail(400, "Key: 2-30 small letters, numbers or _ (not a built-in one)");
+  for (const k of ["width", "height"]) if (d[k] !== undefined) { d[k] = Math.round(Number(d[k])); if (!(d[k] >= 200 && d[k] <= 4096)) throw fail(400, "Width and height: 200 to 4096 pixels"); }
+  for (const k of ["safeTop", "safeBottom"]) if (d[k] !== undefined) d[k] = Math.max(0, Math.min(40, Number(d[k]) || 0));
+  if (d.format !== undefined && !FORMATS[d.format]) throw fail(400, "Format: png, jpeg or webp");
+}
+const FORMATS = { png: "image/png", jpeg: "image/jpeg", webp: "image/webp" };
 const LIMITS = { image: { maxBytes: 8 * 1024 * 1024, minWidth: 320 }, video: { maxBytes: 100 * 1024 * 1024, minSec: 3, maxSec: 90 } };
 
 // {{slot}} = text (escaped, wrapped by {{text:slot,x,y,width,size,lines,anchor,weight,color}}), {{image:slot,x,y,w,h,radius}}
@@ -64,9 +76,9 @@ function build(template, { width: W, height: H, colors = {}, copy = {}, images =
   return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" width="${W}" height="${H}">${svg}</svg>`;
 }
 
-async function render(svg, width, height) {
+async function render(svg, width, height, format = "png") {
   if (!browser.ready()) throw fail(503, "Designs need Chromium on this server (CHROMIUM_PATH)");
-  return browser.png(svg, width, height);
+  return browser.png(svg, width, height, format);
 }
 
 // A photo as data: the shop's own asset, a product photo, or a public https picture
@@ -83,7 +95,8 @@ async function checkTemplate(svg) {
 }
 
 // One design -> one asset per preset. variant: { label, hypothesis, parentAssetId }
-async function make(org, { templateKey, presets = ["square"], copy = {}, brandId, productId, photo, campaignId, label = "", hypothesis = "" }, user) {
+async function make(org, { templateKey, presets = ["square"], copy = {}, brandId, productId, photo, campaignId, label = "", hypothesis = "", group = "" }, user) {
+  const PRESETS = await presetsOf(org);
   await ensure(org);
   const t = await CreativeTemplate.findOne({ organizationId: org, key: templateKey }).lean();
   if (!t) throw fail(404, "Template not found");
@@ -96,10 +109,10 @@ async function make(org, { templateKey, presets = ["square"], copy = {}, brandId
   const images = { photo: await imageData(org, photo || product?.imageUrl), logo: await imageData(org, brand.logoUrl) };
   const out = [];
   for (const preset of presets.filter((p) => PRESETS[p])) {
-    const { width, height } = PRESETS[preset];
-    const png = await render(build(t, { width, height, colors: brand.colors, copy: full, images }), width, height);
-    const asset = await store(org, png, "image/png", { name: `${t.name} ${PRESETS[preset].name}`, brandId: brand._id || null, productId: productId || null, campaignId: campaignId || null, tags: ["design", preset], rights: { licence: "own design", owner: brand.name, consent: "", expiresAt: null } }, user);
-    const v = await CreativeVariant.create({ organizationId: org, parentAssetId: out[0]?.assetId || null, templateKey, label: label || preset, width, height, copy: full, campaignId: campaignId || null, hypothesis, assetId: asset._id });
+    const { width, height, format = "png" } = PRESETS[preset];
+    const file = await render(build(t, { width, height, colors: brand.colors, copy: full, images }), width, height, format);
+    const asset = await store(org, file, FORMATS[format], { name: `${t.name} ${PRESETS[preset].name}`, brandId: brand._id || null, productId: productId || null, campaignId: campaignId || null, tags: ["design", preset], rights: { licence: "own design", owner: brand.name, consent: "", expiresAt: null } }, user);
+    const v = await CreativeVariant.create({ organizationId: org, parentAssetId: out[0]?.assetId || null, templateKey, label: label || preset, width, height, copy: full, campaignId: campaignId || null, hypothesis, group, assetId: asset._id, createdBy: user?.id || null });
     out.push({ ...v.toObject(), assetId: asset._id, asset });
   }
   if (!out.length) throw fail(400, "Choose at least one size");
@@ -123,15 +136,18 @@ async function store(org, buffer, mimeType, meta, user) {
 }
 
 // Crop / resize / convert to a preset: the picture is placed in an SVG and rendered again. The original stays.
-async function resize(org, id, { preset, mode = "cover", focusX = 50, focusY = 50 }, user) {
+async function resize(org, id, { preset, mode = "cover", focusX = 50, focusY = 50, format }, user) {
   const a = await CreativeAsset.findOne({ _id: id, organizationId: org }).lean();
   if (!a || a.kind !== "image") throw fail(400, "Choose a photo");
-  const p = PRESETS[preset];
+  // "keep" = the same size, only another file format
+  const p = preset === "keep" ? { name: "same size", width: a.width || 1080, height: a.height || 1080 } : (await presetsOf(org))[preset];
   if (!p) throw fail(400, "Choose a size");
+  const type = format || p.format || "png";
+  if (!FORMATS[type]) throw fail(400, "Format: png, jpeg or webp");
   const data = await imageData(org, id);
   const al = (v, n) => (v < 34 ? `${n}Min` : v > 66 ? `${n}Max` : `${n}Mid`);
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${p.width} ${p.height}" width="${p.width}" height="${p.height}"><rect width="100%" height="100%" fill="#ffffff"/><image href="${data}" width="${p.width}" height="${p.height}" preserveAspectRatio="${al(focusX, "x")}${al(focusY, "Y")} ${mode === "contain" ? "meet" : "slice"}"/></svg>`;
-  return store(org, await render(svg, p.width, p.height), "image/png", { name: `${a.name} ${p.name}`, brandId: a.brandId, campaignId: a.campaignId, productId: a.productId, tags: [...a.tags, preset], version: a.version + 1, parentId: a._id, rights: a.rights, approval: a.approval }, user);
+  return store(org, await render(svg, p.width, p.height, type), FORMATS[type], { name: `${a.name} ${p.name}`, brandId: a.brandId, campaignId: a.campaignId, productId: a.productId, tags: [...new Set([...a.tags, preset === "keep" ? type : preset])], version: a.version + 1, parentId: a._id, rights: a.rights, approval: a.approval }, user);
 }
 
 // Why a file can't be published (FR-MKT-CRE-05)
@@ -145,4 +161,4 @@ function publishProblems(a, now = new Date()) {
   return p;
 }
 
-module.exports = { PRESETS, LIMITS, ensure, build, render, make, store, resize, publishProblems, checkTemplate, imageData, wrap, fetchPage };
+module.exports = { PRESETS, FORMATS, LIMITS, presetsOf, checkPreset, ensure, build, render, make, store, resize, publishProblems, checkTemplate, imageData, wrap, fetchPage };

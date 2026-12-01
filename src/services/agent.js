@@ -37,6 +37,10 @@ const { productsIn } = require("../lib/productMatch");
 const { optionLine } = require("../lib/optionGrid");
 const { graph } = require("../lib/graph");
 const { decrypt } = require("../lib/crypto");
+const time = require("../lib/time");
+const gateway = require("../ai/gateway");
+const recommend = require("./recommend");
+const { sha256 } = require("../lib/crypto");
 
 const CONFIRM_WORDS = /^(confirm(ed)?|yes|yeah|yep|ok(ay)?|done|sure|হ্যাঁ|হ্যা|হা|জি|জ্বি|ঠিক আছে|কনফার্ম|ওকে|ji|hae|ha)$/i;
 const CHANGE_WORDS = /^(change|edit|বদল|পরিবর্তন)/i;
@@ -63,7 +67,7 @@ function attachmentText(text, captions = [], products = []) {
 }
 
 async function aiSettings(org) {
-  const o = await Organization.findById(org).select("ai zones name suspended expiresAt graceDays support").lean();
+  const o = await Organization.findById(org).select("ai zones name suspended expiresAt graceDays support commerce returnPolicy").lean();
   return { ...o, blocked: !!blockedReason(o), ai: { enabled: true, autoConfirm: true, tone: "friendly", handoffBelow: 60, knowledge: "", deliveryTime: "", handoffMessage: "", ...(o?.ai || {}) } };
 }
 
@@ -73,7 +77,7 @@ async function aiSettings(org) {
 // stays small (a website's product can have 20+ options: colours × sizes × add-ons).
 // dynamic fields the shop allows the AI to use (SRS 6.2 AI Usage)
 const attributeLines = (p) => taxonomy.aiFacts(p.aiFields || [], p.attributes);
-function productLines(products, full = new Set(), tight = false) {
+function productLines(products, full = new Set(), tight = false, tz = undefined) {
   return products.map((p) => {
     const stockText = (v) => (p.alwaysAvailable ? "available to order" : v.available > 0 ? `${v.available} in stock` : "OUT OF STOCK");
     const offer = activeOffer(p);
@@ -87,7 +91,7 @@ function productLines(products, full = new Set(), tight = false) {
       return `${p._id} | ${p.name}${p.nameBn ? " / " + p.nameBn : ""} | ${prices.length > 1 ? `${taka(prices[0])}–${taka(prices.at(-1))}` : taka(prices[0])}${offer ? " (OFFER)" : ""}${short ? ` | options (summary): ${short}` : ""} | ${inStock ? "in stock" : "OUT OF STOCK"}${about ? ` | about: ${about}` : ""} | photo: ${p.imageUrl ? "yes" : "no"}`;
     }
     const variants = p.variants.map((v) => `${v._id}=${v.name} ${priceText(v)} ${stockText(v)}`).join("; ");
-    const offerText = offer ? ` | OFFER: ${offerLabel(offer)}${offer.until ? ` until ${new Date(offer.until).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Dhaka" })}` : ""}` : "";
+    const offerText = offer ? ` | OFFER: ${offerLabel(offer)}${offer.until ? ` until ${new Date(offer.until).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: tz })}` : ""}` : "";
     // the shop's own details, in its own words (warranty, fabric, RAM…)
     const details = [...attributeLines(p), ...(p.info || []).filter((i) => i.value).map((i) => (i.label ? `${i.label}: ${i.value}` : i.value)), p.description, p.storeText].filter(Boolean).join("; ").replace(/\s+/g, " ").slice(0, tight ? 600 : 1200);
     return `${p._id} | ${p.name}${p.nameBn ? " / " + p.nameBn : ""} | ${variants}${offerText}${details ? ` | details: ${details}` : ""} | photo: ${p.imageUrl ? "yes" : "no"}`;
@@ -127,6 +131,17 @@ function relevantKnowledge(knowledge, recentText, budget = 3500) {
   return chosen.sort((a, b) => a.index - b.index).map((s) => s.body).join("\n\n");
 }
 
+// The shop's policies in exact words, and the values the code may put into an answer ({{return_days}}…)
+const policyLine = (s) => `POLICIES (exact): returns within ${s.commerce?.returnDays ?? 7} days of delivery if the rules are met.${s.returnPolicy ? ` ${String(s.returnPolicy).slice(0, 400)}` : ""}`;
+function factValues(settings, products = []) {
+  const zones = settings.zones?.length ? settings.zones : DEFAULT_ZONES;
+  return {
+    return_days: settings.commerce?.returnDays ?? 7, delivery_time: settings.ai.deliveryTime || "", shop: settings.name || "",
+    ...Object.fromEntries(zones.map((z) => [`fee:${z.name}`, taka(z.fee)])),
+    ...Object.fromEntries(products.flatMap((p) => [[`price:${p._id}`, taka(Math.min(...p.variants.map((v) => priceOf(p, v))))], [`stock:${p._id}`, p.alwaysAvailable ? "available" : p.variants.reduce((n, v) => n + Math.max(0, v.available), 0)], ...p.variants.flatMap((v) => [[`price:${v._id}`, taka(priceOf(p, v))], [`stock:${v._id}`, p.alwaysAvailable ? "available" : Math.max(0, v.available)]])])),
+  };
+}
+
 async function knowledgeFor(org, settings, recentText, draft, focusIds = [], tight = false) {
   const fields = new Map();
   const all = (await Product.find({ organizationId: org, archived: { $ne: true }, status: { $ne: "draft" } }).lean());
@@ -148,8 +163,9 @@ async function knowledgeFor(org, settings, recentText, draft, focusIds = [], tig
   const text = [
     `BUSINESS: ${settings.name || "our shop"}`,
     `DELIVERY FEES: ${zones.map((z) => `${z.name} ${taka(z.fee)}`).join(", ")}. Delivery time: ${settings.ai.deliveryTime || "ask the team"}. Payment: cash on delivery.`,
+    policyLine(settings),
     settings.ai.knowledge ? `BUSINESS INFO / POLICIES / FAQ:\n${relevantKnowledge(settings.ai.knowledge, recentText, tight ? 1000 : 2500)}` : "",
-    `PRODUCTS (productId | name | options as variantId=name price stock | details written by the shop). Products with "options (summary)" are shown short: once the customer picks one, its full option list comes with the next message; to order it now, ask which option they want:\n${productLines(ranked, full, tight) || "(no products yet)"}`,
+    `PRODUCTS (productId | name | options as variantId=name price stock | details written by the shop). Products with "options (summary)" are shown short: once the customer picks one, its full option list comes with the next message; to order it now, ask which option they want:\n${productLines(ranked, full, tight, await time.tzOf(org)) || "(no products yet)"}`,
   ].filter(Boolean).join("\n\n");
   return { text, products: all };
 }
@@ -164,12 +180,12 @@ async function customerHistory(org, conv) {
   return { orders, known: last ? { name: last.customerName, phone: last.phone, address: last.address, district: last.district } : null };
 }
 
-function ordersText(orders) {
+function ordersText(orders, tz) {
   if (!orders.length) return "";
   return "CUSTOMER'S ORDERS (newest first):\n" + orders.map((o) => {
     const items = (o.items || []).map((i) => `${i.name}${i.variantName ? ` (${i.variantName})` : ""} x${i.qty}`).join(", ");
     const ship = o.trackingNo ? `, courier ${o.courierName || ""} tracking ${o.trackingNo}` : "";
-    const day = new Date(o.createdAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Dhaka" });
+    const day = new Date(o.createdAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: tz });
     return `#${o.orderNo} | ${day} | ${STATUS_LABEL[o.status] || o.status} | ${items} | ${taka(o.total)}${ship}`;
   }).join("\n");
 }
@@ -197,6 +213,8 @@ RULES
 - To take an order you need: product (exact productId), the variantId when the product has several sizes/colours, quantity, name, phone (01XXXXXXXXX), full address with area, and district (one of Bangladesh's 64 districts).
 - Ask only for what is missing, one or two things at a time.
 - If something is OUT OF STOCK, say so and suggest an in-stock alternative.
+- Stock counts, days and policies: use the exact words and numbers of the facts, or write {{stock:productId}}, {{price:productId}}, {{return_days}}, {{delivery_time}} and the system fills in the live value. Never write a count, a number of days or a promise that is not in the facts.
+- When SUGGESTIONS are given and the customer asks what to buy, offer only those, with their prices.
 - Never offer discounts, free delivery or gifts unless the business info says so. Products marked OFFER already show their sale price: tell the customer about the offer and quote that price. Never give any other discount. Never calculate totals: the system sends the exact total.
 - When everything is collected set readyToConfirm=true and reply with one short line in the customer's language saying the summary is below (e.g. "অর্ডারের সামারি নিচে দিলাম 👇"). Never say the order is placed.
 - needsHuman=true for complaints, refunds, damaged items, angry customers, wholesale bargaining, or when unsure.
@@ -216,10 +234,15 @@ Return JSON only: ${ANSWER_SHAPE}`;
   const promo = conv.draft?.items?.length ? await findPromotion(org, { subtotal: draftTotal(conv.draft).subtotal, phone: conv.draft.phone, aiOnly: true }).catch(() => null) : null;
   const approved = found.facts.length ? `APPROVED FACTS (cite the numbers you use in "sources"):\n${found.facts.map((f, i) => `[${i + 1}] ${f.text.slice(0, tight ? 250 : 500)}`).join("\n")}` : "";
   const promoText = promo ? `PROMOTION the customer may use: ${promo.promotion.name}, code ${promo.promotion.code}, saves ${taka(promo.amount)}` : "";
-  const user = [k.text, approved, promoText, ordersText(history.orders), known, `CURRENT DRAFT: ${JSON.stringify(currentDraft)}`, about.length ? `CHAT IS ABOUT: ${about.map((p) => `${p.name} (productId ${p._id})`).join(", ")}` : "", `CHAT SO FAR:\n${chat || "(new chat)"}`, `CUSTOMER (latest):\n${V.untrusted(latestText, "customer message")}`].filter(Boolean).join("\n\n");
+  const wants = recommend.asksForSuggestion(latestText) || (conv.draft?.items || []).length > 0;
+  const picks = wants ? await recommend.recommend(org, { text: latestText, budget: recommend.budgetIn(latestText), productId: conv.draft?.items?.[0]?.productId || conv.lastProductIds?.[0] || "", limit: 4 }).catch(() => null) : null;
+  const line = (x) => `${x.name} ${taka(x.price)} (productId ${x._id})`;
+  const suggestions = picks && (picks.matches.length || picks.crossSell.length || picks.upsell.length) ? `SUGGESTIONS (chosen by rules, in stock): ${[...new Set([...picks.crossSell, ...picks.matches, ...picks.upsell].map(line))].slice(0, 6).join("; ")}` : "";
+  const facts = [k.text, approved, promoText, suggestions, ordersText(history.orders, await time.tzOf(org))].join("\n"); // what an answer may be based on
+  const user = [k.text, approved, promoText, suggestions, ordersText(history.orders, await time.tzOf(org)), known, `CURRENT DRAFT: ${JSON.stringify(currentDraft)}`, about.length ? `CHAT IS ABOUT: ${about.map((p) => `${p.name} (productId ${p._id})`).join(", ")}` : "", `CHAT SO FAR:\n${chat || "(new chat)"}`, `CUSTOMER (latest):\n${V.untrusted(latestText, "customer message")}`].filter(Boolean).join("\n\n");
   // Too big for the AI plan's limit: the same question, shorter (fewer products, shorter chat)
   if (!tight && tokensOf(system + user) > PROMPT_TOKENS) return askAgent(org, settings, conv, latestText, history, introSent, true);
-  const answer = await askAI({ task: "support.reply", org, system, user, temperature: 0.3, maxTokens: 800, language: /^\[/.test(latestText) ? "any" : V.detectLanguage(latestText), checkText: (d) => d.reply, validate: (d) => [...groundingProblems(d, `${user}\n${system}`), ...(/AI সহকারী|AI assistant/i.test(d?.reply || "") && String(d.reply).length < 160 ? ["don't greet or introduce yourself: answer the customer's question"] : [])] }).catch((e) => {
+  const answer = await askAI({ task: "support.reply", org, system, user, temperature: 0.3, maxTokens: 800, language: /^\[/.test(latestText) ? "any" : V.detectLanguage(latestText), checkText: (d) => d.reply, cacheTags: ["products", "support", "knowledge"], noCache: !!conv.messages?.length && /^sim_/.test(conv.psid), validate: (d) => { if (typeof d?.reply === "string") { const r = V.inject(d.reply, factValues(settings, k.products)); d.reply = r.text; if (r.missing.length) return [`unknown value: ${r.missing.join(", ")}`]; } return [...groundingProblems(d, `${user}\n${system}`), ...(typeof d?.reply === "string" ? V.unsupported(d.reply, `${facts}\n${latestText}`) : []), ...(/AI সহকারী|AI assistant/i.test(d?.reply || "") && String(d.reply).length < 160 ? ["don't greet or introduce yourself: answer the customer's question"] : [])]; } }).catch((e) => {
     if (!tight && /too large|reduce your message|context length|maximum context/i.test(e.message)) return null;
     throw e;
   });
@@ -231,10 +254,10 @@ Return JSON only: ${ANSWER_SHAPE}`;
 }
 
 // The answer may only name amounts that were in what we gave the model (FR-COM-KB-04, AC 13). Total maths is done by code.
-function groundingProblems(d, given) {
+function groundingProblems(d, given, facts = null) {
   if (!d || typeof d.reply !== "string") return ["reply is missing"];
   const bad = V.ungrounded(d.reply, [...V.amountsIn(given), ...V.percentsIn(given)]);
-  return bad.length ? [`the reply names amounts that are not in the facts: ${bad.slice(0, 3).join(", ")}`] : [];
+  return [...(bad.length ? [`the reply names amounts that are not in the facts: ${bad.slice(0, 3).join(", ")}`] : []), ...(facts ? V.unsupported(d.reply, facts) : [])];
 }
 
 /* ---------- the order draft ---------- */
@@ -349,10 +372,20 @@ function orderPlacedText(order, settings) {
   return `✅ আপনার অর্ডার #${order.orderNo} কনফার্ম হয়েছে! মোট ${taka(order.total)}, ক্যাশ অন ডেলিভারি।${settings.ai.deliveryTime ? ` ডেলিভারি: ${settings.ai.deliveryTime}।` : ""} ধন্যবাদ 🙏`;
 }
 
+// An order a person has to look at: above the shop's limit, or a High / Critical risk
+function handoffReasonFor(order, settings) {
+  const limit = settings.commerce?.highValueOver ?? 20000;
+  if (limit && order.total > limit) return `High-value order #${order.orderNo} (${taka(order.total)})`;
+  if (["High", "Critical"].includes(order.risk?.level)) return `${order.risk.level}-risk order #${order.orderNo} (score ${order.risk.score})`;
+  return null;
+}
+
 async function confirmOrder(org, conv, settings) {
   try {
     const order = await placeOrderFromDraft(org, conv, settings, "AI");
     await messenger.reply(org, conv, "ai", orderPlacedText(order, settings));
+    const why = handoffReasonFor(order, settings); // the customer sees the neutral text above, a person takes the chat (FR-COM-HO-01)
+    if (why) await handToHuman(org, conv, why);
   } catch (e) {
     await handToHuman(org, conv, `Couldn't place the order: ${e.message}`, "দুঃখিত, অর্ডারটি এখনই নিতে পারিনি। আমাদের টিম শীঘ্রই আপনাকে সাহায্য করবে 🙏");
   }
@@ -429,9 +462,25 @@ async function handleInShop(org, conv, text, { images = [], captions = [], audio
   // Rules first (FR-COM-AR-01): an approved quick answer, then price / stock straight from the database
   if (d.status !== "awaiting_confirm") {
     const canned = await support.cannedAnswer(org, ownWords);
-    if (canned) { const m = await messenger.reply(org, conv, "ai", canned.answer); m.meta = { via: "quick answer", id: canned._id }; return; }
-    const direct = await directAnswer(org, settings, ownWords, d);
-    if (direct) { const m = await messenger.reply(org, conv, "ai", direct.text); m.meta = { via: "database", intent: direct.intent, confidence: 100 }; if (direct.productId) conv.lastProductIds = [direct.productId]; return; }
+    if (canned) { gateway.ruleAnswer(org, "support.reply"); const m = await messenger.reply(org, conv, "ai", canned.answer); m.meta = { via: "quick answer", id: canned._id }; return; }
+    const direct = (await directAnswer(org, settings, ownWords, d)) || (await suggestAnswer(org, conv, ownWords, d));
+    if (direct) { gateway.ruleAnswer(org, "support.reply"); const m = await messenger.reply(org, conv, "ai", direct.text); m.meta = { via: "database", intent: direct.intent, confidence: 100 }; if (direct.productId) conv.lastProductIds = [direct.productId]; else if (direct.productIds) conv.lastProductIds = direct.productIds; return; }
+  }
+  const cacheKey = canCache(d, ownWords, conv) ? replyKey(org, conv, ownWords) : null;
+  if (cacheKey) {
+    const known = await gateway.cacheGet(cacheKey);
+    // prices and stock may have moved meanwhile: the text is checked against today's facts again
+    if (known) {
+      const k = await knowledgeFor(org, settings, ownWords, d, conv.lastProductIds, true), found = await knowledge.search(org, ownWords);
+      const given = [k.text, ...found.facts.map((f) => f.text)].join("\n");
+      if (!groundingProblems(known, given, `${given}\n${ownWords}`).length) {
+        gateway.ruleAnswer(org, "support.reply", "hit");
+        const m = await messenger.reply(org, conv, "ai", known.reply);
+        m.meta = { via: "cache", intent: known.intent, confidence: known.confidence, sources: known.sources || [] };
+        conv.slaDueAt = null;
+        return;
+      }
+    }
   }
   if (settings.ai.viaN8n && d.status !== "awaiting_confirm" && !(d.items || []).length) { // the n8n AI Agent answers (it uses our gateway)
     support.watchUnanswered(org, conv).catch(() => {});
@@ -495,8 +544,15 @@ async function handleInShop(org, conv, text, { images = [], captions = [], audio
   const sent = await messenger.reply(org, conv, "ai", answer.reply || settings.ai.handoffMessage, optionButtons(draft, products));
   sent.meta = { intent: answer.intent, confidence: answer.confidence, sources: answer.sourceIds || [], via: "model" };
   conv.slaDueAt = null;
+  if (cacheKey && answer.intent === "question" && Number(answer.confidence) >= 80 && !draft.items?.length && !history.orders.length && !history.known && !(answer.photos || []).length && answer.reply && !PHOTO_PROMISE.test(answer.reply)) await gateway.cacheSet(org, cacheKey, { reply: answer.reply, intent: answer.intent, confidence: answer.confidence, sources: answer.sourceIds || [] }, 6 * 3600, ["support", "products", "knowledge"]);
   await sendProductPhotos(org, conv, products, answer, ownWords, draft);
 }
+
+// A general question in a chat without an order can have the same answer for everybody in this shop (FR-COM-AR-01).
+// Words that make it personal ("my order", "this one", a phone number) keep it out of the cache.
+const PERSONAL = /\b(my|mine|this|that|it|me)\b|আমার|আমাকে|এটা|এটি|ওটা|সেটা|\b(amar|amake|eta|ota|seta)\b|\d{5,}|[০-৯]{5,}/i;
+const canCache = (d, words, conv) => { const t = String(words || "").trim(); return t.length > 8 && t.length < 160 && !(d.items || []).length && !(conv.lastProductIds || []).length && !PERSONAL.test(t) && !V.INJECTION_SIGNS.test(t); };
+const replyKey = (org, conv, words) => `ai:${org}:support.answer:${V.detectLanguage(words)}:${conv.channel === "Instagram" ? "ig" : "chat"}:${sha256(normalizeText(words)).slice(0, 32)}`;
 
 // The chat's order draft as a cart (abandoned-cart follow-up, sales numbers)
 async function saveCart(org, conv, draft) {
@@ -529,6 +585,21 @@ async function directAnswer(org, settings, words, draft) {
   return { text: bits.filter(Boolean).join("\n"), intent: price ? "price" : "availability", productId: p._id };
 }
 
+// "৩০০০ টাকার মধ্যে কী আছে?": the rule-based recommendations, word for word from the catalogue (FR-COM-SA-01)
+async function suggestAnswer(org, conv, words, draft) {
+  const t = String(words || "").trim();
+  if (!t || t.length > 140 || (draft.items || []).length || !recommend.asksForSuggestion(t)) return null;
+  const budget = recommend.budgetIn(t);
+  const base = conv.lastProductIds?.length === 1 ? conv.lastProductIds[0] : "";
+  if (!budget && !base) return null; // no rule fits: the model answers with SUGGESTIONS
+  const r = await recommend.recommend(org, { text: t.replace(/[\d০-৯,]+/g, " "), budget, productId: base, limit: 3 });
+  const list = r.matches.slice(0, 3);
+  if (!list.length) return null;
+  const en = V.detectLanguage(t) === "en";
+  const rows = list.map((p) => `• ${p.name}: ${taka(p.price)}`).join("\n");
+  return { text: en ? `You may like these${budget ? ` (up to ${taka(budget)})` : ""}:\n${rows}\nWhich one would you like to see?` : `এগুলো দেখতে পারেন${budget ? ` (${taka(budget)} এর মধ্যে)` : ""}:\n${rows}\nকোনটা দেখতে চান? 😊`, intent: "suggestion", productIds: list.map((p) => p._id) };
+}
+
 // Live prices and stock as text (for the n8n agent): never from a model
 async function liveFacts(org, text) {
   const settings = await aiSettings(org);
@@ -545,7 +616,8 @@ async function checkAndSend(org, conv, aiText, question) {
   // our own pipeline answers instead.
   if (!d || typeof d !== "object" || (typeof d.reply !== "string" && !d.needsHuman)) { await answerNow(org, conv, question); return { sent: true, by: "backend", reason: "the agent's text was not in the agreed format" }; }
   const reply = String(d.reply || "").trim().slice(0, 1500);
-  const bad = !reply ? (d.needsHuman ? [] : ["empty"]) : groundingProblems({ reply }, `${facts.text}\n${found.facts.map((f) => f.text).join("\n")}`);
+  const given = `${facts.text}\n${found.facts.map((f) => f.text).join("\n")}`;
+  const bad = !reply ? (d.needsHuman ? [] : ["empty"]) : groundingProblems({ reply }, given, `${given}\n${question}`);
   if (d?.needsHuman || bad.length) { await handToHuman(org, conv, bad.length ? `Answer rejected: ${bad.join("; ")}` : "The AI asked for a person", settings.ai.handoffMessage); return { sent: false, reason: bad.join("; ") || "handoff" }; }
   const m = await messenger.reply(org, conv, "ai", reply);
   m.meta = { via: "n8n agent", sources: found.facts.slice(0, 3).map((f) => f.id) };
@@ -583,7 +655,9 @@ async function sendProductPhotos(org, conv, products, answer, ownWords, draft) {
 
   const recent = new Set(conv.messages.filter((m) => m.image && m.from !== "customer" && Date.now() - new Date(m.at || 0) < 3600e3).map((m) => m.image));
   const toSend = wanted.filter((p) => p.imageUrl && (asked || !recent.has(p.imageUrl)));
-  for (const p of toSend) await messenger.replyPhoto(org, conv, "ai", { image: p.imageUrl, publicUrl: photos.publicPhotoUrl(p.imageUrl), caption: `📷 ${p.name}` });
+  // one product and the customer wants to see it: all its pictures (at most 3)
+  const pictures = toSend.length === 1 && asked ? photos.picturesOf(toSend[0]).slice(0, 3).map((image) => [toSend[0], image]) : toSend.map((p) => [p, p.imageUrl]);
+  for (const [p, image] of pictures) await messenger.replyPhoto(org, conv, "ai", { image, publicUrl: photos.publicPhotoUrl(image), caption: `📷 ${p.name}` });
   if (toSend.length || !(asked || promised)) return;
 
   const noPhoto = wanted.filter((p) => !p.imageUrl);
@@ -660,4 +734,4 @@ async function suggestReply(org, conv) {
   });
 }
 
-module.exports = { liveFacts, checkAndSend, answerNow, directAnswer, groundingProblems, aiSettings, updateDraft, draftTotal, draftMissing, placeOrderFromDraft, orderPlacedText, handleCustomerMessage, suggestReply, attachmentText };
+module.exports = { handoffReasonFor, suggestAnswer, factValues, canCache, liveFacts, checkAndSend, answerNow, directAnswer, groundingProblems, aiSettings, updateDraft, draftTotal, draftMissing, placeOrderFromDraft, orderPlacedText, handleCustomerMessage, suggestReply, attachmentText };

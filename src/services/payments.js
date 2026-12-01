@@ -20,6 +20,7 @@ const base = () => PUBLIC_BASE_URL || `http://localhost:${process.env.WEB_PORT |
 const hmac = (text) => crypto.createHmac("sha256", PAYMENT_WEBHOOK_SECRET).update(text).digest("hex");
 const safeEqual = (a, b) => { const x = Buffer.from(String(a)), y = Buffer.from(String(b)); return x.length === y.length && crypto.timingSafeEqual(x, y); };
 const call = async (url, options) => {
+  await require("../lib/outbound").take("payment");
   const res = await fetch(url, { ...options, signal: AbortSignal.timeout(30000) }).catch(() => { throw fail(502, "The payment gateway can't be reached"); });
   const json = await res.json().catch(() => ({}));
   if (!res.ok) throw fail(502, json.failedreason || json.statusMessage || json.message || `Gateway error ${res.status}`);
@@ -297,11 +298,12 @@ async function reconcile(org, { gateway, from, to, rows: given }) {
 }
 
 async function revenue(org, from, to) {
+  const timezone = await require("../lib/time").tzOf(org);
   const at = { $gte: from, $lt: to };
   const [byGateway, refunds, days] = await Promise.all([
     Payment.aggregate([{ $match: { organizationId: org, status: "paid", verifiedAt: at } }, { $group: { _id: "$gateway", amount: { $sum: "$amount" }, n: { $sum: 1 } } }]),
     Refund.aggregate([{ $match: { organizationId: org, status: "processed", processedAt: at } }, { $group: { _id: null, amount: { $sum: "$amount" }, n: { $sum: 1 } } }]),
-    Payment.aggregate([{ $match: { organizationId: org, status: "paid", verifiedAt: at } }, { $group: { _id: { $dateToString: { date: "$verifiedAt", format: "%Y-%m-%d", timezone: "Asia/Dhaka" } }, amount: { $sum: "$amount" } } }, { $sort: { _id: 1 } }]),
+    Payment.aggregate([{ $match: { organizationId: org, status: "paid", verifiedAt: at } }, { $group: { _id: { $dateToString: { date: "$verifiedAt", format: "%Y-%m-%d", timezone } }, amount: { $sum: "$amount" } } }, { $sort: { _id: 1 } }]),
   ]);
   const gross = byGateway.reduce((s, g) => M.add(s, g.amount), 0), back = refunds[0]?.amount || 0;
   const dues = await Order.aggregate([{ $match: { organizationId: org, status: { $in: ["confirmed", "processing", "packed", "shipped", "partially_fulfilled"] }, paid: false } }, { $group: { _id: null, amount: { $sum: { $subtract: ["$total", { $ifNull: ["$paidAmount", 0] }] } }, n: { $sum: 1 } } }]);

@@ -12,6 +12,8 @@ const taxonomy = require("../services/taxonomy");
 const gateway = require("../ai/gateway");
 const { emit } = require("../platform/events");
 const { tx } = require("../lib/tx");
+const time = require("../lib/time");
+const { needWarehouse } = require("../platform/permissions");
 
 const REASONS = ["restock", "damage", "correction", "return"];
 
@@ -36,7 +38,7 @@ function cleanVariants(rows, existing = []) {
 }
 
 // Only fields that were sent are changed (the simple form doesn't send SKU, cost price…, so old values stay)
-function cleanProduct(b) {
+function cleanProduct(b, tz) {
   const p = { name: String(b.name || "").trim(), price: Number(b.price) };
   if (!p.name) throw fail(400, "Product name is required");
   if (!(p.price >= 0) || b.price === "" || b.price == null) throw fail(400, "Price is required");
@@ -45,7 +47,7 @@ function cleanProduct(b) {
   if (b.category !== undefined) p.category = String(b.category || "").trim() || "General";
   if (b.costPrice !== undefined) p.costPrice = b.costPrice === "" || b.costPrice == null ? null : Number(b.costPrice);
   if (b.lowStockAt !== undefined) p.lowStockAt = Math.max(0, Number(b.lowStockAt) || 0);
-  if (b.offer !== undefined) p.offer = cleanOffer(b.offer);
+  if (b.offer !== undefined) p.offer = cleanOffer(b.offer, tz);
   if (b.alwaysAvailable !== undefined) p.alwaysAvailable = !!b.alwaysAvailable && b.alwaysAvailable !== "false";
   if (Array.isArray(b.info)) {
     p.info = b.info.map((r) => ({ label: String(r.label || "").trim().slice(0, 40), value: String(r.value || "").trim().slice(0, 300) }))
@@ -76,7 +78,7 @@ const changed = (org, id) => gateway.invalidate(org, `product:${id}`, "products"
 router.post("/", handle(async (req, res) => {
   const dyn = await dynamic(req);
   const variants = dyn.variants || cleanVariants(req.body.variants?.length ? req.body.variants : [{ name: "Default", stock: req.body.stock }]);
-  const product = await Product.create({ ...cleanProduct(req.body), ...extras(req.body), ...(dyn.set || {}), organizationId: req.org, variants });
+  const product = await Product.create({ ...cleanProduct(req.body, await time.tzOf(req.org)), ...extras(req.body), ...(dyn.set || {}), organizationId: req.org, variants });
   if (dyn.fields) await taxonomy.saveAttributes(req.org, product._id, dyn.fields, dyn.set.attributes);
   await emit(req.org, "product.created", { productId: product._id, name: product.name });
   for (const v of variants) {
@@ -94,7 +96,7 @@ router.put("/:id", handle(async (req, res) => {
 async function saveProduct(req, session) {
   const product = await Product.findOne({ _id: req.params.id, organizationId: req.org }).session(session);
   if (!product) throw fail(404, "Product not found");
-  Object.assign(product, cleanProduct(req.body), extras(req.body));
+  Object.assign(product, cleanProduct(req.body, await time.tzOf(req.org)), extras(req.body));
   const dyn = await dynamic(req, product.toObject());
   if (dyn.set) { Object.assign(product, dyn.set); product.markModified("attributes"); product.markModified("regulated"); await taxonomy.saveAttributes(req.org, product._id, dyn.fields, dyn.set.attributes); if (dyn.variants) { const gone = product.toObject().variants.filter((v) => !dyn.variants.some((n) => n._id === v._id) && (v.onHand > 0 || v.reserved > 0)); product.variants = [...dyn.variants, ...gone]; } }
   if (Array.isArray(req.body.variants) && !dyn.variants) {
@@ -144,7 +146,7 @@ Return JSON only: {"price":null,"options":[{"name":"","price":null}],"details":[
 }));
 
 router.post("/offer", handle(async (req, res) => {
-  const offer = cleanOffer(req.body);
+  const offer = cleanOffer(req.body, await time.tzOf(req.org));
   const q = { organizationId: req.org, archived: { $ne: true } };
   if (Array.isArray(req.body.ids) && req.body.ids.length) q._id = { $in: req.body.ids.map(String) };
   const r = await Product.updateMany(q, { $set: { offer } });
@@ -164,19 +166,20 @@ router.post("/:id/photo", handle(async (req, res) => {
 }));
 
 router.delete("/:id/photo", handle(async (req, res) => {
-  const product = await Product.findOne({ _id: req.params.id, organizationId: req.org });
+  const product = await Product.findOne({ _id: req.params.id, organizationId: req.org }).lean();
   if (!product) throw fail(404, "Product not found");
-  await photos.removeProductPhoto(req.org, product);
-  product.imageUrl = "";
-  await product.save();
+  await photos.setPictures(req.org, product._id, photos.picturesOf(product).filter((u) => u !== product.imageUrl)); // the next picture becomes the cover
   res.json({ ok: true });
 }));
+router.get("/:id/photos", handle(async (req, res) => { const p = await Product.findOne({ _id: req.params.id, organizationId: req.org }).select("imageUrl images").lean(); if (!p) throw fail(404, "Product not found"); res.json({ images: photos.picturesOf(p) }); }));
+router.post("/:id/photos", handle(async (req, res) => res.json({ images: await photos.addPicture(req.org, req.params.id, req.body.image) })));
+router.put("/:id/photos", handle(async (req, res) => res.json({ images: await photos.setPictures(req.org, req.params.id, req.body.images) })));
 
 router.delete("/:id", handle(async (req, res) => {
   if (await Order.exists({ organizationId: req.org, "items.productId": req.params.id })) throw fail(400, "This product is on orders. Archive it instead.");
   const product = await Product.findOne({ _id: req.params.id, organizationId: req.org });
   if (!product) throw fail(404, "Product not found");
-  await photos.removeProductPhoto(req.org, product);
+  await photos.setPictures(req.org, product._id, []); // its saved pictures go too
   await Product.deleteOne({ _id: req.params.id, organizationId: req.org });
   await StockLevel.deleteMany({ organizationId: req.org, productId: req.params.id }); // the ledger stays (append only)
   await ProductAttributeValue.deleteMany({ organizationId: req.org, productId: req.params.id });
@@ -186,6 +189,7 @@ router.delete("/:id", handle(async (req, res) => {
 // { variantId, change: +10 / -2, reason, note }
 router.post("/:id/adjust", handle(async (req, res) => {
   if (!REASONS.includes(req.body.reason)) throw fail(400, "Choose a reason");
+  await needWarehouse(req, req.body.warehouseId);
   const p = await stock.adjust(req.org, req.params.id, req.body.variantId, parseInt(req.body.change, 10), req.body.reason, String(req.body.note || "").slice(0, 200), { warehouseId: req.body.warehouseId || null, by: req.user.name });
   res.json(withTotals(p));
 }));

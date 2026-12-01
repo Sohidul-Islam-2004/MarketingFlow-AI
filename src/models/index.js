@@ -7,6 +7,7 @@ module.exports = {
   StockMovement: require("./StockMovement"),
   Order: require("./Order"),
   Counter: require("./Counter"),
+  Message: require("./Message"),
   Conversation: require("./Conversation"),
   Comment: require("./Comment"),
   SocialAccount: require("./SocialAccount"),

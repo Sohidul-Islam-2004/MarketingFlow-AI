@@ -5,6 +5,7 @@ const { hashPassword } = require("./lib/crypto");
 const { runSystem, runTenant } = require("./lib/tenant");
 
 async function seedAll() {
+  await require("./migrate").migrate().catch((e) => console.error("migration:", e.message));
   await require("./services/taxonomy").seed();
   await require("./ai/credits").seedPlans();
   await require("./ai/registry").seed();

@@ -30,10 +30,10 @@ function withPage(fn) {
 }
 
 const FONTS = `"Noto Sans Bengali","Noto Sans",system-ui,sans-serif`;
-const png = (svg, width, height) => withPage(async (page) => {
+const png = (svg, width, height, type = "png") => withPage(async (page) => {
   await page.setViewport({ width, height, deviceScaleFactor: 1 });
   await page.setContent(`<!doctype html><meta charset="utf-8"><style>*{margin:0;padding:0}svg{display:block}text{font-family:${FONTS}}</style>${svg}`, { waitUntil: "load", timeout: 30000 });
-  return Buffer.from(await page.screenshot({ type: "png", clip: { x: 0, y: 0, width, height } }));
+  return Buffer.from(await page.screenshot({ type, ...(type === "png" ? {} : { quality: 90 }), clip: { x: 0, y: 0, width, height } }));
 });
 const pdf = (html) => withPage(async (page) => {
   await page.setContent(html, { waitUntil: "load", timeout: 30000 });

@@ -9,6 +9,10 @@ const commentSchema = new Schema(
     pageId: { type: String, required: true }, // the Facebook Page (Instagram comments too: its token is used)
     commentId: { type: String, required: true }, // Facebook comment id ("sim_..." for the simulator)
     postId: { type: String, default: null },
+    kind: { type: String, default: "comment" }, // comment | mention (the shop was named in somebody else's post or comment)
+    permalink: { type: String, default: "" },
+    mediaId: { type: String, default: null }, // Instagram mention: the post it is in
+    accountId: { type: String, default: null }, // Instagram mention: our account
     fromName: { type: String, default: "Someone" },
     message: { type: String, default: "" },
 

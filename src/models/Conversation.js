@@ -3,6 +3,7 @@ const { mongoose, Schema, Mixed, newId, options } = require("./_base");
 
 const messageSchema = new Schema(
   {
+    id: { type: String, default: newId }, // the same message in the collection "messages" (models/Message.js)
     from: { type: String, enum: ["customer", "ai", "agent", "system"], required: true },
     text: { type: String, required: true },
     at: { type: Date, default: Date.now },
@@ -61,5 +62,32 @@ const conversationSchema = new Schema(
 conversationSchema.index({ organizationId: 1, psid: 1 }, { unique: true });
 conversationSchema.index({ organizationId: 1, updatedAt: -1 });
 conversationSchema.index({ organizationId: 1, status: 1 });
+
+// New and changed messages also become rows of their own (SRS FR-DATA-02). What was loaded is remembered, so a save writes
+// only what is different. The rows are written after the chat itself: when that fails, the next save does it.
+const COPY = ["from", "text", "at", "mid", "error", "image", "buttons", "meta", "reviewed"];
+const sign = (m) => JSON.stringify([m.text, m.mid, m.error, m.image, m.meta, m.reviewed]);
+conversationSchema.post("init", function remember() { this.$locals.known = new Map((this.messages || []).map((m) => [m.id, sign(m)])); });
+conversationSchema.post("save", async function copyMessages() {
+  if (!this.messages) return; // loaded without them
+  const known = this.$locals.known || new Map(), ops = [];
+  for (const m of this.messages) {
+    const s = sign(m);
+    if (known.get(m.id) === s) continue;
+    const row = m.toObject ? m.toObject() : m;
+    ops.push({ updateOne: { filter: { _id: m.id, organizationId: this.organizationId }, update: { $set: { conversationId: this._id, channel: this.channel, ...Object.fromEntries(COPY.filter((k) => row[k] !== undefined).map((k) => [k, row[k]])) } }, upsert: true } });
+  }
+  if (!ops.length) return;
+  try {
+    await require("./Message").bulkWrite(ops, { ordered: false });
+    for (const m of this.messages) known.set(m.id, sign(m));
+    this.$locals.known = known;
+  } catch (e) { console.warn("messages:", e.message); }
+});
+// a deleted chat takes its messages with it
+for (const op of ["deleteOne", "deleteMany", "findOneAndDelete"]) conversationSchema.pre(op, { query: true, document: false }, async function dropMessages() {
+  const ids = await this.model.find(this.getFilter()).select("_id").setOptions({ lean: true });
+  if (ids.length) await require("./Message").deleteMany({ ...(this.getFilter().organizationId ? { organizationId: this.getFilter().organizationId } : {}), conversationId: { $in: ids.map((x) => x._id) } });
+});
 
 module.exports = mongoose.model("Conversation", conversationSchema);

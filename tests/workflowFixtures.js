@@ -26,6 +26,7 @@ function shop(label) {
     await s.call("POST", "/api/onboarding/generate", { categoryKey: "e_commerce_online_retail", subcategoryKey: "fashion_clothing", businessName: `${label} Shop ${s.run}`, businessModels: ["B2C"] });
     mongo(`db.organizations.updateOne({_id:"${s.org}"},{$set:{plan:"pro"}})`);
   };
+  s.stop = () => require("./cleanup").cleanup(s.run);
   s.runs = async () => (await s.call("GET", "/api/automation")).runs;
   s.runById = (id) => JSON.parse(mongo(`print(JSON.stringify(db.workflowruns.findOne({_id:"${id}"})))`));
   s.finished = async (id, ms = 180000) => { const end = Date.now() + ms; for (;;) { const r = s.runById(id); if (!r || ["succeeded", "failed"].includes(r.status) || Date.now() > end) return r; await sleep(1500); } };

@@ -13,7 +13,12 @@ const isSimulator = (conv) => String(conv.psid).startsWith("sim_");
 const isWhatsApp = (conv) => String(conv.psid).startsWith("wa_"); // wa_8801712345678
 const isWebsite = (conv) => String(conv.psid).startsWith("web_");
 const offFacebook = (conv) => isSimulator(conv) || isWebsite(conv); // nothing to send to Meta
-const canReply = (conv) => offFacebook(conv) || (!!conv.lastCustomerAt && Date.now() - new Date(conv.lastCustomerAt) < REPLY_WINDOW);
+const HUMAN_WINDOW = 7 * 24 * 3600e3; // a person may answer up to 7 days later with Meta's "Human Agent" tag (FR-COM-CH-02); never a bot, never promotion
+const within = (conv, ms) => !!conv.lastCustomerAt && Date.now() - new Date(conv.lastCustomerAt) < ms;
+const canReply = (conv, { human = false } = {}) => offFacebook(conv) || within(conv, REPLY_WINDOW) || (human && !isWhatsApp(conv) && within(conv, HUMAN_WINDOW));
+// open = everybody may answer, human_agent = only a person, closed = only after the customer writes again
+const replyWindow = (conv) => (canReply(conv) ? "open" : canReply(conv, { human: true }) ? "human_agent" : "closed");
+const envelope = (conv, message) => ({ recipient: { id: conv.psid }, ...(within(conv, REPLY_WINDOW) ? { messaging_type: "RESPONSE" } : { messaging_type: "MESSAGE_TAG", tag: "HUMAN_AGENT" }), message });
 
 // Adds a message to the conversation (keeps the last 300)
 function addMessage(conv, from, text, extra = {}) {
@@ -30,24 +35,30 @@ async function pageOf(org, pageId) {
 }
 
 // Sends text. quickReplies = ["✅ Confirm", "✏️ Change"] shows buttons under the message.
-async function sendText(org, conv, text, quickReplies = []) {
+async function sendText(org, conv, text, quickReplies = [], { human = false } = {}) {
   if (offFacebook(conv)) return {};
-  if (!canReply(conv)) throw fail(400, "The 24-hour reply window is closed. Meta only lets you answer after the customer messages again.");
-  if (isWhatsApp(conv)) return require("../platform/notifications").whatsapp(org, { to: conv.psid.slice(3), body: [text, ...quickReplies.map((q) => `▫️ ${q}`)].join("\n") });
+  if (!canReply(conv, { human })) throw fail(400, "The 24-hour reply window is closed. Meta only lets you answer after the customer messages again.");
+  if (isWhatsApp(conv)) {
+    const n = require("../platform/notifications");
+    const body = [text, ...quickReplies.map((q) => `▫️ ${q}`)].join("\n");
+    const r = await n.whatsapp(org, { to: conv.psid.slice(3), body });
+    await n.recordChatCost(org, conv, body, r.message_id);
+    return r;
+  }
   const page = await pageOf(org, conv.pageId);
   const message = { text: String(text).slice(0, conv.channel === "Instagram" ? 1000 : 2000) };
   if (quickReplies.length) message.quick_replies = quickReplies.map((t) => ({ content_type: "text", title: t.slice(0, 20), payload: t }));
-  return graph(`/${page.accountId}/messages`, { token: decrypt(page.accessToken), method: "POST", body: { recipient: { id: conv.psid }, messaging_type: "RESPONSE", message } });
+  return graph(`/${page.accountId}/messages`, { token: decrypt(page.accessToken), method: "POST", body: envelope(conv, message) });
 }
 
 // Sends a photo. url must be a public https address (Facebook / Instagram download it from there).
-async function sendImage(org, conv, url) {
+async function sendImage(org, conv, url, { human = false } = {}) {
   if (offFacebook(conv)) return {};
-  if (!canReply(conv)) throw fail(400, "The 24-hour reply window is closed. Meta only lets you answer after the customer messages again.");
+  if (!canReply(conv, { human })) throw fail(400, "The 24-hour reply window is closed. Meta only lets you answer after the customer messages again.");
   if (!/^https:\/\//.test(url || "")) throw fail(400, "Photos can only be sent when the site has a public https address (PUBLIC_BASE_URL in .env)");
   const page = await pageOf(org, conv.pageId);
   const message = { attachment: { type: "image", payload: { url, ...(conv.channel === "Instagram" ? {} : { is_reusable: true }) } } };
-  return graph(`/${page.accountId}/messages`, { token: decrypt(page.accessToken), method: "POST", body: { recipient: { id: conv.psid }, messaging_type: "RESPONSE", message } });
+  return graph(`/${page.accountId}/messages`, { token: decrypt(page.accessToken), method: "POST", body: envelope(conv, message) });
 }
 
 // Shows "seen" + the typing dots to the customer while the AI thinks. Never throws.
@@ -66,7 +77,7 @@ function showTyping(org, conv) {
 async function reply(org, conv, from, text, quickReplies = []) {
   const msg = addMessage(conv, from, text, quickReplies.length ? { buttons: quickReplies.slice(0, 13) } : {});
   try {
-    const r = await sendText(org, conv, text, quickReplies);
+    const r = await sendText(org, conv, text, quickReplies, { human: from === "agent" });
     msg.mid = r.message_id || null;
   } catch (e) {
     msg.error = e.message;
@@ -79,7 +90,7 @@ async function reply(org, conv, from, text, quickReplies = []) {
 async function replyPhoto(org, conv, from, { image, publicUrl, caption = "📷 Photo" }) {
   const msg = addMessage(conv, from, caption, { image });
   try {
-    const r = await sendImage(org, conv, publicUrl);
+    const r = await sendImage(org, conv, publicUrl, { human: from === "agent" });
     msg.mid = r.message_id || null;
   } catch (e) {
     msg.error = e.message;
@@ -96,4 +107,4 @@ function oneAtATime(key, task) {
   return run;
 }
 
-module.exports = { isWhatsApp, isSimulator, isWebsite, offFacebook, canReply, addMessage, pageOf, sendText, sendImage, reply, replyPhoto, showTyping, oneAtATime };
+module.exports = { isWhatsApp, isSimulator, isWebsite, offFacebook, replyWindow, canReply, addMessage, pageOf, sendText, sendImage, reply, replyPhoto, showTyping, oneAtATime };

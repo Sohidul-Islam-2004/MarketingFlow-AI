@@ -47,7 +47,10 @@ async function eachEvent(body) {
       // from here on only this shop's data can be touched
       await runTenant(page.organizationId, async () => {
         for (const event of entry.messaging || []) await onMessage(page, event);
-        for (const change of entry.changes || []) if (change.field === "feed") await onFeedChange(page, change.value || {});
+        for (const change of entry.changes || []) {
+          if (change.field === "feed") await onFeedChange(page, change.value || {});
+          if (change.field === "mention") await onPageMention(page, change.value || {});
+        }
       });
     }
     if (body.object === "instagram") {
@@ -59,10 +62,32 @@ async function eachEvent(body) {
       await SocialAccount.updateOne({ _id: ig._id }, { lastWebhookAt: new Date() });
       await runTenant(page.organizationId, async () => {
         for (const event of entry.messaging || []) await onMessage(page, event, { channel: "Instagram", ownId: ig.accountId });
-        for (const change of entry.changes || []) if (change.field === "comments") await onInstagramComment(ig, change.value || {});
+        for (const change of entry.changes || []) {
+          if (change.field === "comments") await onInstagramComment(ig, change.value || {});
+          if (change.field === "mentions") await onInstagramMention(ig, page, change.value || {});
+        }
       });
     }
   }
+}
+
+// Somebody named the Page in their own post or comment (FR-MKT-COM-01)
+async function onPageMention(page, v) {
+  if (v.verb && v.verb !== "add") return;
+  if (String(v.sender_id || "") === String(page.accountId)) return;
+  const id = String(v.comment_id || v.post_id || "");
+  if (!id || !(await firstTime(`mention:${id}`))) return;
+  const info = v.message ? null : await graph(`/${id}`, { token: decrypt(page.accessToken), params: { fields: "message,permalink_url,from" } }).catch(() => null);
+  await comments.handleMention(page.organizationId, { platform: "Facebook", pageId: page.accountId, commentId: id, postId: v.post_id ? String(v.post_id) : null, fromName: v.sender_name || info?.from?.name, message: v.message || info?.message || "", permalink: info?.permalink_url || "" });
+}
+// @shop in a caption or a comment on Instagram: Meta sends only ids, the text is asked for
+async function onInstagramMention(ig, page, v) {
+  const id = String(v.comment_id || v.media_id || "");
+  if (!id || !(await firstTime(`mention:${id}`))) return;
+  const field = v.comment_id ? `mentioned_comment.comment_id(${v.comment_id}){id,text,username,media{id,permalink}}` : `mentioned_media.media_id(${v.media_id}){id,caption,username,permalink}`;
+  const r = await graph(`/${ig.accountId}`, { token: decrypt(page.accessToken), params: { fields: field } }).catch((e) => { console.warn("mention:", e.message); return {}; });
+  const x = r.mentioned_comment || r.mentioned_media || {};
+  await comments.handleMention(ig.organizationId, { platform: "Instagram", pageId: page.accountId, commentId: id, postId: String(v.media_id || x.media?.id || ""), mediaId: String(v.media_id || x.media?.id || ""), accountId: ig.accountId, fromName: x.username ? `@${x.username}` : "", message: x.text || x.caption || "", permalink: x.permalink || x.media?.permalink || "", isComment: !!v.comment_id });
 }
 
 // Name + photo of the person. Facebook gives them only to apps with "Business Asset User Profile Access"

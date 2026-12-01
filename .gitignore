@@ -17,6 +17,7 @@ secrets/
 *.tmp
 coverage/
 dist/
+backups/
 backup-*.gz
 files-*.tgz
 n8n-*.sql.gz

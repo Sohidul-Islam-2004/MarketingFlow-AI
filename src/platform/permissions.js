@@ -107,4 +107,22 @@ function needBranch(req, branchId) {
 }
 const branchFilter = (req) => (req.branchIds?.length ? { branchId: { $in: [...req.branchIds, null] } } : {});
 
-module.exports = { PERMISSIONS, MODULES, ROLES, expand, allows, permissionFor, enforcePolicy, can, need, needAsset, needBranch, branchFilter };
+// The locations of the person's branches (a location without a branch belongs to everybody). null = no limit.
+async function branchWarehouses(req) {
+  if (!req.branchIds?.length) return null;
+  return require("../models").Warehouse.distinct("_id", { organizationId: req.org, ...branchFilter(req) });
+}
+async function needWarehouse(req, warehouseId) {
+  const mine = await branchWarehouses(req);
+  if (mine && !mine.includes(String(warehouseId))) throw fail(403, warehouseId ? "You don't have access to this location" : "Choose a location of your branch", "NO_BRANCH");
+}
+// router.param("id", branchOf("Payment")): one record of another branch is refused, whatever is asked about it
+const branchOf = (...names) => async (req, res, next, id) => {
+  try {
+    if (req.branchIds?.length) for (const n of names) { const row = await require("../models")[n].findOne({ _id: id, organizationId: req.org }).select("branchId").lean(); if (row) needBranch(req, row.branchId); }
+    next();
+  } catch (e) { e.status ? res.status(e.status).json({ error: e.message, code: e.code }) : next(e); }
+};
+const needOrder = async (req, orderId) => { if (req.branchIds?.length && orderId) needBranch(req, (await require("../models").Order.findOne({ _id: String(orderId), organizationId: req.org }).select("branchId").lean())?.branchId); };
+
+module.exports = { branchWarehouses, needWarehouse, branchOf, needOrder, PERMISSIONS, MODULES, ROLES, expand, allows, permissionFor, enforcePolicy, can, need, needAsset, needBranch, branchFilter };

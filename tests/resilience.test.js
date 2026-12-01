@@ -3,6 +3,7 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { execFileSync } = require("child_process");
+const { cleanup, openGate } = require("./cleanup");
 const fs = require("fs");
 const path = require("path");
 const BASE = process.env.BASE_URL || "http://localhost:3100";
@@ -30,7 +31,10 @@ before(async () => {
   for (const [c, n] of [[A, "Alpha"], [B, "Beta"]]) await c.post("/api/auth/signup", { name: n, email: `${n.toLowerCase()}.r${run}@example.com`, password: "Passw0rd!x", business: `${n} Resilience ${run}` });
   await admin.post("/api/auth/login", { email: env.SUPER_ADMIN_EMAILS.split(",")[0], password: env.SEED_ADMIN_PASSWORD });
 });
-after(() => { docker("start", OLLAMA); });
+// AC 23 and AC 21 need a model for texts. The benchmark gate of this computer stays as it is: it is opened for the test only.
+let closeGate = () => {};
+before(() => { closeGate = openGate("content\\."); });
+after(() => { closeGate(); docker("start", OLLAMA); cleanup(run); });
 
 test("AC 23: the cache of one shop never answers another shop", async () => {
   const q = ask(`Free gift wrapping ${run}`);

@@ -8,7 +8,7 @@ const { sha256, randomToken } = require("../lib/crypto");
 const { fail } = require("../lib/errors");
 const { DAY } = require("../lib/utils");
 const { runTenant, runSystem } = require("../lib/tenant");
-const { ROLES } = require("../platform/permissions");
+const { ROLES, allows } = require("../platform/permissions");
 
 const COOKIE = "mf_session";
 const SESSION_DAYS = 30;
@@ -53,6 +53,10 @@ async function membershipAccess(m) {
   return { role: custom ? `custom:${custom.name}` : m.role, perms: custom ? custom.permissions : ROLES[m.role]?.permissions || [], assetIds: m.assetIds || [], branchIds: m.branchIds || [], brandIds: m.brandIds || [] };
 }
 
+// The workspace may ask for two-step login: of its owners and admins (people who may change the team, money or settings), or of everybody
+const ADMIN_RIGHTS = ["users.edit", "settings.edit", "billing.edit", "payments.refund", "data.delete"];
+const mfaRule = (rule, perms) => rule === "everyone" || (rule === "admins" && ADMIN_RIGHTS.some((r) => allows(perms || [], r)));
+
 // Returns { user, org, perms… } for the logged-in person, or null
 const remembered = new Map(); // session id -> { who, until }
 async function currentUser(req) {
@@ -68,7 +72,7 @@ async function currentUser(req) {
     if (!user) return null;
     const access = await accessIn(user, session.organizationId);
     if (!access) return null; // removed from the team
-    const org = await Organization.findById(session.organizationId).select("name suspended expiresAt graceDays agencyOrgId kind onboarded uiLanguage").lean();
+    const org = await Organization.findById(session.organizationId).select("name suspended expiresAt graceDays agencyOrgId kind onboarded uiLanguage timezone currency security").lean();
     const isAdmin = isAdminEmail(user.email);
     const who = {
       sessionId: id, mfaAt: session.mfaAt, mfaPending: !!session.mfaPending,
@@ -76,7 +80,8 @@ async function currentUser(req) {
       org: session.organizationId, homeOrg: user.organizationId, orgName: org?.name, orgKind: org?.kind || "business", agencyOrgId: org?.agencyOrgId || null, onboarded: !!org?.onboarded,
       ...access,
       blocked: isAdmin ? null : blockedReason(org), // "suspended" | "expired" | null
-      expiresAt: org?.expiresAt || null,
+      expiresAt: org?.expiresAt || null, timezone: org?.timezone || "Asia/Dhaka", currency: org?.currency || "BDT",
+      needsMfa: !user.mfaOn && mfaRule(org?.security?.requireMfa, access.perms),
     };
     if (remembered.size > 5000) remembered.clear();
     remembered.set(id, { who, until: Date.now() + 15000 }); // several web instances: a change reaches all of them within 15 s
@@ -93,7 +98,9 @@ async function requireLogin(req, res, next) {
     // a plan that ended: only the Billing page still works, so the shop can pay
     const paying = who.blocked === "expired" && /^\/api\/billing(\/|\?|$)/.test(req.originalUrl.replace(/^\/api\/v1\//, "/api/")) && (req.method === "GET" || /^\/api\/(v1\/)?billing\/payments\/?(\?|$)/.test(req.originalUrl));
     if (who.blocked && !paying) return res.status(403).json({ error: who.blocked === "expired" ? "Your plan has ended" : "Your account is suspended", code: "ACCOUNT_BLOCKED" });
-    Object.assign(req, { user: who.user, org: who.org, perms: who.perms, role: who.role, assetIds: who.assetIds, branchIds: who.branchIds, sessionId: who.sessionId, mfaAt: who.mfaAt, homeOrg: who.homeOrg });
+    // only the pages that turn it on still work
+    if (who.needsMfa && !/^\/api\/(v1\/)?(auth|me|workspaces|notifications)(\/|\?|$)/.test(req.originalUrl)) return res.status(403).json({ error: "This workspace needs two-step login. Turn it on under Workspace → Security.", code: "MFA_SETUP" });
+    Object.assign(req, { user: who.user, org: who.org, perms: who.perms, role: who.role, assetIds: who.assetIds, branchIds: who.branchIds, sessionId: who.sessionId, mfaAt: who.mfaAt, homeOrg: who.homeOrg, timezone: who.timezone });
     runTenant(who.org, next, { actor: who.user });
   } catch (e) {
     next(e);

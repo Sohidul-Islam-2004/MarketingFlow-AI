@@ -18,10 +18,6 @@ const taka = (n) => "৳" + Number(n || 0).toLocaleString("en-IN");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-// Bangladesh time (UTC+6, no daylight saving)
-const dhakaToday = () => new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 10);
-const dhakaMidnight = (ymd) => new Date(`${ymd}T00:00:00+06:00`);
-
 // "+880 1712-345678" -> "01712345678"
 function normalizePhone(p) {
   let d = String(p || "").replace(/[০-৯]/g, (c) => "০১২৩৪৫৬৭৮৯".indexOf(c)).replace(/\D/g, "");
@@ -31,4 +27,4 @@ function normalizePhone(p) {
 }
 const isValidPhone = (p) => /^01[3-9]\d{8}$/.test(p || "");
 
-module.exports = { DAY, pick, toList, rowsOf, escapeRegex, taka, sleep, dhakaToday, dhakaMidnight, normalizePhone, isValidPhone };
+module.exports = { DAY, pick, toList, rowsOf, escapeRegex, taka, sleep, normalizePhone, isValidPhone };

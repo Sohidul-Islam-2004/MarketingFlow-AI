@@ -2,6 +2,7 @@
 // sent to Facebook / Instagram, then deleted (file + database row).
 //   - Publish now: deleted as soon as every account is done (Instagram may need a few minutes for a video)
 //   - Schedule on Facebook: sent to Facebook straight away (Facebook keeps the scheduled post), then deleted
+//   - Schedule on Instagram: kept here until the time of the post, sent, then deleted
 //   - Anything left behind (closed browser, failed request): deleted after 24 hours
 const fs = require("fs");
 const path = require("path");

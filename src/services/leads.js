@@ -9,6 +9,7 @@ const { emit } = require("../platform/events");
 const gateway = require("../ai/gateway");
 const V = require("../ai/validate");
 const crm = require("./crm");
+const time = require("../lib/time");
 
 // Field names Facebook forms use -> ours. A shop's own mapping (LeadForm.fieldMap) wins.
 const MAP = { full_name: "name", name: "name", first_name: "name", phone_number: "phone", phone: "phone", mobile: "phone", email: "email", city: "district", state: "district", street_address: "address", message: "message", comments: "message" };
@@ -107,7 +108,7 @@ async function assign(org, customerId, context = {}) {
   const c = await Customer.findOne({ _id: customerId, organizationId: org });
   if (!c) throw fail(404, "Customer not found");
   if (c.assignedTo) return c.assignedTo;
-  const hour = new Date(Date.now() + 6 * 3600e3).getUTCHours();
+  const hour = time.hour(new Date(), await time.tzOf(org));
   let people = [];
   for (const rule of await AssignmentRule.find({ organizationId: org, active: true }).sort({ order: 1 })) {
     const m = rule.match || {};

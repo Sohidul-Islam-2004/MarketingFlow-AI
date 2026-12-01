@@ -15,7 +15,7 @@ const CLASSES = ["Resellable", "Damaged", "Repair", "Supplier Return"];
 const FIELD = { Damaged: "damaged", Repair: "repair", "Supplier Return": "supplierReturn" };
 
 // Each rule is listed with its answer (FR-COM-RET-01)
-async function eligibility(org, order, { items, reason, proof = [] }) {
+async function eligibility(org, order, { items, reason, proof = [], condition = "" }) {
   const rules = await require("./orders").policy(org);
   const checks = [];
   const add = (name, ok, detail) => checks.push({ name, ok, detail });
@@ -29,6 +29,9 @@ async function eligibility(org, order, { items, reason, proof = [] }) {
   const products = await Product.find({ organizationId: org, _id: { $in: order.items.map((i) => i.productId) } }).select("name attributes info").lean();
   const noReturn = products.find((p) => /no return|non[- ]?returnable|ফেরত (নয়|যোগ্য নয়|হবে না)/i.test([p.attributes?.return_policy, p.attributes?.exchange_policy, ...(p.info || []).filter((x) => /return|exchange|ফেরত/i.test(x.label)).map((x) => x.value)].filter(Boolean).join(" ")));
   add("Product policy allows it", !noReturn, noReturn ? `${noReturn.name}: not returnable` : "");
+  // a damaged or wrong item is the shop's mistake and may always come back; anything else has to be in an accepted state (FR-COM-RET-01)
+  const accepted = rules.returnConditions?.length ? rules.returnConditions : CONDITIONS;
+  add("Item condition is accepted", !condition || accepted.includes(condition), condition ? `${condition}; accepted: ${accepted.join(", ")}` : "not stated: checked at the inspection");
   add("Reason is given", String(reason || "").trim().length > 2, "");
   if (rules.returnNeedsProof) add("Photo proof", proof.length > 0, `${proof.length} files`);
   return { ok: checks.every((c) => c.ok), checks };
@@ -59,8 +62,10 @@ async function request(org, input, by) {
   for (const i of input.items || []) asked.set(i.variantId, (asked.get(i.variantId) || 0) + Math.max(1, Math.floor(Number(i.qty)) || 1));
   const items = (asked.size ? [...asked].map(([variantId, qty]) => ({ variantId, qty })) : order.items.map((l) => ({ variantId: l.variantId, qty: l.qty }))).map((i) => { const l = order.items.find((x) => x.variantId === i.variantId); return { variantId: i.variantId, productId: l?.productId, name: l ? `${l.name}${l.variantName ? ` (${l.variantName})` : ""}` : "", qty: Number(i.qty) || 1 }; });
   const kind = ["refund", "exchange", "return"].includes(input.kind) ? input.kind : "refund";
-  const e = await eligibility(org, order, { items, reason: input.reason, proof: input.proof });
-  const r = await ReturnRequest.create({ organizationId: org, number: await nextNumber("return", "RET-", 5, org), orderId: order._id, orderNo: order.orderNo, customerName: order.customerName, phone: order.phone, kind, items, reason: String(input.reason || "").slice(0, 500), proof: input.proof || [], eligible: e.ok, eligibility: e.checks, refundAmount: kind === "refund" ? refundFor(order, items, { shopsFault: /damaged|wrong|defect|নষ্ট|ভুল|ভাঙা/i.test(input.reason || "") }) : 0, note: `by ${by}` });
+  const condition = input.condition ? String(input.condition) : "";
+  if (condition && !CONDITIONS.includes(condition)) throw fail(400, `Condition: ${CONDITIONS.join(", ")}`);
+  const e = await eligibility(org, order, { items, reason: input.reason, proof: input.proof, condition });
+  const r = await ReturnRequest.create({ organizationId: org, number: await nextNumber("return", "RET-", 5, org), orderId: order._id, orderNo: order.orderNo, customerName: order.customerName, phone: order.phone, kind, items, condition, reason: String(input.reason || "").slice(0, 500), proof: input.proof || [], eligible: e.ok, eligibility: e.checks, refundAmount: kind === "refund" ? refundFor(order, items, { shopsFault: /damaged|wrong|defect|নষ্ট|ভুল|ভাঙা/i.test(input.reason || "") }) : 0, note: `by ${by}` });
   await notify(org, `↩️ Return request ${r.number}`, `${order.customerName} · #${order.orderNo} · ${e.ok ? "fits the policy" : "does not fit the policy"}`, "returns");
   await emit(org, "return.requested", { returnId: r._id, number: r.number, orderId: order._id, orderNo: order.orderNo, eligible: e.ok }, { id: `return:${r._id}` });
   return r.toObject();
@@ -179,9 +184,12 @@ async function finish(org, id, { action, amount, items }, user) {
   return r.toObject();
 }
 
-async function dispute(org, id, note) {
-  const r = await ReturnRequest.findOneAndUpdate({ _id: id, organizationId: org }, { disputed: true, note }, { new: true }).lean();
-  if (!r) throw fail(404, "Return not found");
+async function dispute(org, id, note, { open = true, user = null } = {}) {
+  if (!String(note || "").trim()) throw fail(400, open ? "Write what the customer disputes" : "Write how it was solved");
+  const r = await ReturnRequest.findOneAndUpdate({ _id: id, organizationId: org, disputed: !open }, { disputed: open, note }, { new: true }).lean();
+  if (!r) throw (await ReturnRequest.exists({ _id: id, organizationId: org })) ? fail(409, open ? "It is already disputed" : "It is not disputed") : fail(404, "Return not found");
+  await audit(org, open ? "return.disputed" : "return.dispute_closed", { entity: "ReturnRequest", entityId: r._id, summary: `${r.number} ${note}`, actor: user });
+  if (!open) { await notify(org, `Refund dispute closed: ${r.number}`, note, "returns"); return r; }
   await notify(org, `⚠️ Refund dispute ${r.number}`, note || r.reason, "returns");
   await emit(org, "refund.disputed", { returnId: r._id, orderNo: r.orderNo });
   return r;

@@ -19,7 +19,7 @@ Run `6b0c6925445b3b3368138f47`, finished 2026-11-30, 132 requests, one at a time
 ## What this means
 
 - With `AI_BENCHMARK_GATE=on` only Support uses the model. Lead uses rules, analysis uses computed numbers without a text, content uses templates and people.
-- The local `.env` has the gate **off** so that everything can be tried. Switch it on for production.
+- The gate is **on** everywhere, also in the local `.env`. Tests that need a model for content open the gate for that one family while they run (`tests/cleanup.js`).
 - The gates are the SRS proposals. The Product Owner has not confirmed them.
 - Support is measured per model call. A whole chat answer can need several calls and a tool: 5–18 s were seen on this machine. The 8 s limit is therefore not proven for full conversations.
 - The Support gate has no limit for handoff or grounding. About 1 in 12 was wrong: keep handoff and "suggest only" for sensitive topics.
@@ -29,7 +29,7 @@ Run `6b0c6925445b3b3368138f47`, finished 2026-11-30, 132 requests, one at a time
 
 ## Not measured
 
-Human ratings, the highest stable concurrency, memory use over time, other models (qwen3:1.7b) and other runtimes (vLLM, llama.cpp).
+Human ratings, the highest stable concurrency, memory use over time, other models (qwen3:1.7b) and other runtimes. The llama.cpp adapter works against a real llama.cpp server (`npm run test:llamacpp`); vLLM needs a bigger GPU and was only tested against a server that answers like it.
 
 ## Next
 

@@ -80,7 +80,12 @@ function readVideo(b) {
   if (at < 0) return { durationSec: null };
   const v1 = b[at + 4] === 1;
   const scale = b.readUInt32BE(at + (v1 ? 24 : 16)), length = v1 ? Number(b.readBigUInt64BE(at + 28)) : b.readUInt32BE(at + 20);
-  return { durationSec: scale ? Math.round((length / scale) * 10) / 10 : null };
+  let width = 0, height = 0; // the first track that has a picture
+  for (let t = b.indexOf("tkhd"); t >= 0 && !width; t = b.indexOf("tkhd", t + 4)) {
+    const o = t + (b[t + 4] === 1 ? 92 : 80);
+    if (o + 8 <= b.length) { width = b.readUInt32BE(o) >>> 16; height = b.readUInt32BE(o + 4) >>> 16; }
+  }
+  return { durationSec: scale ? Math.round((length / scale) * 10) / 10 : null, ...(width && height ? { width, height } : {}) };
 }
 
 // The real type of a file, by its first bytes (never trust the name or the browser)

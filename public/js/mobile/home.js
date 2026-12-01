@@ -40,6 +40,8 @@ export async function render(root) {
       ? todo.map(([href, ic, tone, label, n, hint]) => row({ href: `#${href}`, lead: leadIcon(ic, tone), title: label, sub: hint, side: `<span class="m-count tone-${tone}">${n}</span>` })).join("")
       : row({ href: "#inbox", lead: leadIcon("check", "green"), title: "All caught up", sub: "The AI is answering your customers", chevron: false })}</div>` : ""}
 
+    ${o.marketing ? `${title("Marketing today")}<div class="m-list">${row({ href: "#analytics", lead: leadIcon("content", "blue"), title: "Content performance", sub: `${num(o.marketing.content.published)} posts · ${num(o.marketing.content.reach)} people reached` })}${row({ href: "#ads", lead: leadIcon("tag", "amber"), title: "Spend", sub: o.marketing.spend.connected ? `${taka(o.marketing.spend.total)} on ads` : "No ad account connected" })}${row({ href: "#crm", lead: leadIcon("user", "green"), title: "Leads", sub: `${num(o.marketing.leads.total)} new · ${num(o.marketing.leads.qualified)} ready to buy` })}</div>` : ""}
+
     ${title("Latest orders", `<a href="#orders">See all</a>`)}
     <div class="m-list">${o.recentOrders.slice(0, 4).map((x) => orderRow(x)).join("") || `<p class="m-empty">No orders yet. They appear here when the AI takes one.</p>`}</div>
   </div>`;

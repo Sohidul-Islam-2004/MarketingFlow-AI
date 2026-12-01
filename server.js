@@ -8,6 +8,7 @@
 //   src/services/      business logic
 //   src/routes/        URLs the dashboard calls (/api/…, also as /api/v1/…)
 //   public/            the dashboard (HTML, CSS, one JS file per page)
+require("./src/lib/log").install("web");
 const path = require("path");
 const express = require("express");
 const config = require("./src/config");
@@ -16,7 +17,7 @@ const { requireLogin, requireAdmin } = require("./src/middleware/auth");
 const { startJobs } = require("./src/jobs");
 const { systemRoute, runSystem } = require("./src/lib/tenant");
 const { enforcePolicy } = require("./src/platform/permissions");
-const { auditRequests } = require("./src/platform/audit");
+const { auditRequests, requestId } = require("./src/platform/audit");
 const { registerWebhooks } = require("./src/services/webhookSetup");
 const { seedAll } = require("./src/seed");
 const health = require("./src/health");
@@ -34,12 +35,15 @@ app.set("query parser", (s) => Object.fromEntries(new URLSearchParams(s))); // ?
 app.use((req, res, next) => { res.setHeader("X-Content-Type-Options", "nosniff"); res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin"); if (!req.path.startsWith("/chat-test")) res.setHeader("X-Frame-Options", "SAMEORIGIN"); next(); });
 // rawBody is needed to check webhook signatures
 app.use(express.json({ limit: "2mb", verify: (req, _res, buf) => { req.rawBody = buf; } }));
+app.use(require("./src/metrics").http);
+app.use(requestId); // after the body is read (its callbacks lose the context)
 // The versioned address of the API is the same API (FR-API-01)
 app.use((req, _res, next) => { if (req.url.startsWith("/api/v1/")) req.url = "/api/" + req.url.slice(8); next(); });
 
 // Public: dashboard files, uploaded media (Meta downloads it), legal pages, webhooks. They find their own shop.
 app.get("/api/health", health.live);
 app.get("/api/ready", health.ready);
+app.get("/metrics", (req, res, next) => require("./src/metrics").route("web")(req, res).catch(next)); // Prometheus, with METRICS_TOKEN
 app.get("/api/openapi.json", (_req, res) => res.json(require("./src/openapi").spec(app)));
 app.get("/api/docs", (_req, res) => res.type("html").send(require("./src/openapi").html()));
 app.get("/admin", (_req, res) => res.redirect("/#admin")); // the Super Admin portal

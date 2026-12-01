@@ -69,6 +69,7 @@ export async function openOrder(id, refresh) {
       ${o.trackingNo ? `<div class="box mt"><h4>Courier</h4>${esc(o.courierName)} · <b>${esc(o.trackingNo)}</b></div>` : ""}
       <div class="box mt"><h4>${o.status === "pending" ? "More" : "Change status"}</h4><div class="row">
         ${(o.status === "pending" ? [] : o.next).map((s) => `<button type="button" class="btn sm ${s === "cancelled" || s === "returned" ? "danger" : ""}" data-action="status" data-to="${s}">→ ${ORDER_STATUS[s][0]}</button>`).join("") || (o.next.length ? "" : `<span class="muted small">This order is finished.</span>`)}
+        ${o.paymentMethod === "COD" && !o.codVerified && ["pending", "on_hold"].includes(o.status) ? `<button type="button" class="btn sm light" data-action="verifyCod">☎️ COD verified</button>` : o.codVerified ? `<span class="pill p-green">COD verified</span>` : ""}
         <a class="btn sm light" target="_blank" href="/api/orders/${o._id}/invoice">Print invoice</a>
         ${early ? `<button type="button" class="btn sm light" data-action="edit">Edit details</button>` : ""}
         <button type="button" class="btn sm light" data-action="togglePaid">${o.paid ? "Mark as not paid" : "Mark as paid"}</button></div></div>
@@ -83,6 +84,7 @@ export async function openOrder(id, refresh) {
     status: (el) => changeStatus(o, el.dataset.to, done),
     saveNotes: async () => { await put(`/api/orders/${o._id}`, { notes: $("#orderNotes").value }); toast("Notes saved"); },
     togglePaid: async () => { await put(`/api/orders/${o._id}`, { paid: !o.paid }); done("Payment updated"); },
+    verifyCod: async () => { if (!(await confirmBox("Did you reach the customer, and do they take the parcel and pay cash?", "Yes, verified", false))) return; await post(`/api/orders/${o._id}/verify-cod`); done("Cash on delivery verified"); },
     edit: () => editDetails(o, done),
     noAnswer: async () => { await post(`/api/orders/${o._id}/no-answer`); done("Saved. Try again later"); },
   });
@@ -104,6 +106,7 @@ function callBox(o) {
       ${o.callTries ? `<div class="small muted">No answer ${o.callTries} time(s)${o.lastCallAt ? `, last ${dateTime(o.lastCallAt)}` : ""}</div>` : ""}</div>
     <div class="call-actions">
       <a class="btn light" href="tel:${esc(tel)}">📞 Call</a>
+      ${o.paymentMethod === "COD" && !o.codVerified ? `<button type="button" class="btn light" data-action="verifyCod">☎️ COD verified</button>` : ""}
       <button type="button" class="btn" data-action="status" data-to="confirmed">✅ Confirm</button>
       <button type="button" class="btn light" data-action="noAnswer">No answer</button>
       <button type="button" class="btn danger" data-action="status" data-to="cancelled">Cancel</button>

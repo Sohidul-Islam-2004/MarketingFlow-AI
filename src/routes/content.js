@@ -1,8 +1,10 @@
 // Content Studio + Calendar: write posts (with AI help), schedule, publish now, retry.
 const router = require("express").Router();
-const { ContentItem, SocialAccount, MediaAsset, Product, Organization } = require("../models");
+const { ContentItem, SocialAccount, MediaAsset, Product, Organization, Brand, Campaign, ContentPillar, User } = require("../models");
+const { runSystem } = require("../lib/tenant");
 const { handle, fail } = require("../lib/errors");
-const { toList } = require("../lib/utils");
+const { toList, escapeRegex } = require("../lib/utils");
+const time = require("../lib/time");
 const { cleanOffer, activeOffer, applyOffer, offerLabel } = require("../lib/offer");
 const { productsIn } = require("../lib/productMatch");
 const { removeMedia } = require("../services/tempMedia");
@@ -26,8 +28,8 @@ async function targetsFor(org, accountIds = [], req = null) {
 }
 
 // Post offer from the editor: { kind, value, until, all, productIds }. No value = no offer.
-function cleanPostOffer(b) {
-  const o = cleanOffer(b);
+function cleanPostOffer(b, tz) {
+  const o = cleanOffer(b, tz);
   if (!o) return null;
   const productIds = Array.isArray(b.productIds) ? b.productIds.map(String).slice(0, 500) : [];
   const all = b.all !== false && b.all !== "false";
@@ -35,7 +37,7 @@ function cleanPostOffer(b) {
   return { ...o, all, productIds: all ? [] : productIds, appliedAt: null };
 }
 
-function cleanBody(b) {
+function cleanBody(b, tz) {
   return {
     title: String(b.title || "").trim().slice(0, 120),
     text: String(b.text || "").trim(),
@@ -43,8 +45,8 @@ function cleanBody(b) {
     ...(Array.isArray(b.mediaIds) ? { mediaIds: b.mediaIds.map(String) } : {}),
     ...(Array.isArray(b.assetIds) ? { assetIds: b.assetIds.map(String) } : {}),
     ...Object.fromEntries(["brandId", "campaignId", "pillarId", "briefId"].filter((k) => b[k] !== undefined).map((k) => [k, b[k] || null])),
-    ...Object.fromEntries(["firstComment", "link", "format"].filter((k) => b[k] !== undefined).map((k) => [k, String(b[k]).slice(0, 1000)])),
-    ...(b.offer !== undefined ? { offer: cleanPostOffer(b.offer || {}) } : {}),
+    ...Object.fromEntries(["firstComment", "link", "format", "occasion"].filter((k) => b[k] !== undefined).map((k) => [k, String(b[k]).slice(0, 1000)])),
+    ...(b.offer !== undefined ? { offer: cleanPostOffer(b.offer || {}, tz) } : {}),
   };
 }
 
@@ -54,8 +56,18 @@ router.get("/", handle(async (req, res) => {
   for (const k of ["brandId", "campaignId", "pillarId", "ownerId"]) if (req.query[k]) q[k] = String(req.query[k]);
   if (req.query.accountId) q["targets.accountId"] = String(req.query.accountId);
   if (req.query.platform) q["targets.platform"] = String(req.query.platform);
+  if (req.query.occasion) q.occasion = String(req.query.occasion);
+  if (req.query.q) { const re = new RegExp(escapeRegex(String(req.query.q)), "i"); q.$or = [{ title: re }, { text: re }]; }
   if (req.query.from && req.query.to) q.scheduledAt = { $gte: new Date(req.query.from), $lt: new Date(req.query.to) };
   res.json(await ContentItem.find(q).sort({ updatedAt: -1 }).limit(300).lean());
+}));
+
+// What the calendar can be filtered by
+router.get("/filters", handle(async (req, res) => {
+  const own = { organizationId: req.org };
+  const [brands, campaigns, pillars, accounts, ids, occasions] = await Promise.all([Brand.find(own).select("name colors").lean(), Campaign.find({ ...own, status: { $ne: "deleted" } }).select("name startAt endAt status objective").sort({ updatedAt: -1 }).limit(100).lean(), ContentPillar.find(own).select("name").lean(), SocialAccount.find({ ...own, platform: { $in: ["Facebook", "Instagram"] } }).select("accountName platform").lean(), ContentItem.distinct("ownerId", own), ContentItem.distinct("occasion", own)]);
+  const owners = await runSystem(() => User.find({ _id: { $in: ids.filter(Boolean) } }).select("name").lean());
+  res.json({ brands, campaigns, pillars, accounts, owners, occasions: occasions.filter(Boolean), timezone: await time.tzOf(req.org), statuses: ["Draft", "Needs Review", "Approved", "Scheduled", "Publishing", "Published", "Partly published", "Failed", "Cancelled"] });
 }));
 
 router.get("/:id", handle(async (req, res) => {
@@ -65,7 +77,7 @@ router.get("/:id", handle(async (req, res) => {
 }));
 
 router.post("/", handle(async (req, res) => {
-  const data = cleanBody(req.body);
+  const data = cleanBody(req.body, await time.tzOf(req.org));
   if (!data.text && !data.mediaIds?.length) throw fail(400, "Write a caption or add a photo");
   const item = await ContentItem.create({ ...data, title: data.title || data.text.slice(0, 60), organizationId: req.org, ownerId: req.user.id, targets: await targetsFor(req.org, req.body.accountIds, req) });
   item.checks = (await flow.check(req.org, item)).checks;
@@ -78,7 +90,7 @@ router.put("/:id", handle(async (req, res) => {
   if (LOCKED.includes(item.status)) throw fail(400, `This post is ${item.status} and can't be edited`);
   if (item.targets.some((t) => t.status === "on_facebook")) throw fail(400, "Facebook is keeping this post for its time. Press Unschedule first, then change it");
   flow.remember(item, req.user.name);
-  Object.assign(item, cleanBody(req.body));
+  Object.assign(item, cleanBody(req.body, await time.tzOf(req.org)));
   if (Array.isArray(req.body.accountIds)) item.targets = await targetsFor(req.org, req.body.accountIds, req);
   flow.afterEdit(item);
   item.checks = (await flow.check(req.org, item)).checks;
@@ -106,10 +118,10 @@ router.post("/:id/schedule", handle(async (req, res) => {
   const when = new Date(req.body.scheduledAt);
   if (isNaN(when)) throw fail(400, "Choose a date and time");
   if (when < Date.now() - 60e3) throw fail(400, "That time is in the past");
-  const problems = await publisher.checkItem(item, { schedule: true });
+  const problems = await publisher.checkItem(item);
   if (problems.length) throw fail(400, problems.join(" · "));
   item.targets.forEach((t) => Object.assign(t, { status: "pending", attempts: 0, error: null }));
-  await publisher.scheduleOnFacebook(item, when); // with photos: Facebook keeps the post, our copy of the photos is deleted
+  await publisher.scheduleOnFacebook(item, when); // with photos: Facebook keeps its part; the files stay here only for Instagram
   item.scheduledAt = when;
   item.status = "Scheduled";
   await item.save();
@@ -119,7 +131,7 @@ router.post("/:id/schedule", handle(async (req, res) => {
 router.post("/:id/unschedule", handle(async (req, res) => {
   const item = await findItem(req);
   if (item.status !== "Scheduled") throw fail(400, "Only scheduled posts can be unscheduled");
-  await publisher.cancelOnFacebook(item); // its photos are not kept: add them again before scheduling
+  await publisher.cancelOnFacebook(item); // photos that went only to Facebook are not kept: add them again before scheduling
   item.status = "Draft";
   await item.save();
   res.json(item);
@@ -176,7 +188,7 @@ router.post("/posts/bulk", handle(async (req, res) => {
       for (const t of item.targets) needAsset(req, t.accountId);
       if (LOCKED.includes(item.status) || item.targets.some((t) => t.status === "on_facebook")) throw fail(400, `"${item.title}" is already ${item.status}`); // never posted twice
       await flow.gate(req.org, item);
-      const problems = await publisher.checkItem(item, { schedule: true });
+      const problems = await publisher.checkItem(item);
       if (problems.length) throw fail(400, problems.join(" · "));
       item.targets.forEach((t) => Object.assign(t, { status: "pending", attempts: 0, error: null }));
       await publisher.scheduleOnFacebook(item, when);
@@ -208,9 +220,11 @@ router.post("/:id/move", handle(async (req, res) => {
   if (LOCKED.includes(item.status)) throw fail(400, `This post is ${item.status}`);
   const when = new Date(req.body.scheduledAt);
   if (isNaN(when)) throw fail(400, "Invalid date");
-  if (item.status === "Scheduled" && !req.body.timezone) throw fail(409, "Confirm the time zone", "CONFIRM_TIMEZONE");
+  // the person confirms the new time in the shop's timezone, not in the one of their computer
+  const tz = await time.tzOf(req.org);
+  if (item.status === "Scheduled" && req.body.timezone !== tz) throw fail(409, `Confirm the time zone: ${tz}`, "CONFIRM_TIMEZONE");
   if (item.status === "Scheduled" && when < Date.now()) throw fail(400, "A scheduled post can't move into the past");
-  if (item.targets.some((t) => t.status === "on_facebook")) throw fail(400, "Facebook is keeping this post for its time. Open it, press Unschedule, add the photos again and schedule the new time");
+  if (item.status === "Scheduled") await publisher.moveOnFacebook(item, when);
   item.scheduledAt = when;
   await item.save();
   res.json({ ...item.toJSON(), warnings: await flow.conflicts(req.org, item, when) });
@@ -224,9 +238,9 @@ const STYLES = `Pick the style from the brief:
 - about one or more products -> a product post (hook, key benefits, who it is for, the price, call to action)
 - anything else -> a Facebook post (strong first line, short paragraphs, a few emojis, one call to action)`;
 
-const productLine = (p) => {
+const productLine = (p, tz) => {
   const offer = activeOffer(p);
-  const until = offer?.until ? ` until ${new Date(offer.until).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: "Asia/Dhaka" })}` : "";
+  const until = offer?.until ? ` until ${new Date(offer.until).toLocaleDateString("en-GB", { day: "numeric", month: "short", timeZone: tz })}` : "";
   const price = offer ? `now ৳${applyOffer(p.price, offer)} (${offerLabel(offer)}${until}, normal price ৳${p.price})` : `৳${p.price}`;
   const details = (p.info || []).filter((i) => i.value).map((i) => (i.label ? `${i.label}: ${i.value}` : i.value)).join(", ");
   const options = (p.variants || []).map((v) => v.name).filter((n) => n && n !== "Default").join(", ");
@@ -242,11 +256,12 @@ router.post("/ai-write", handle(async (req, res) => {
   ]);
   const picked = productId ? products.filter((p) => String(p._id) === String(productId)) : productsIn(topic, products);
   const lang = { bn: "Bangla", en: "English", mixed: "Bangla mixed with common English words" }[language] || "Bangla";
+  const tz = await time.tzOf(req.org);
   const out = await askAI({
     task: "content.caption", checkClaims: true, fresh: true,
     system: `You write social media posts for a Bangladeshi online shop. Write 3 different versions of a post. ${STYLES}
 Language: ${lang}. Use only facts from the input: never invent prices, discounts or delivery promises. Return JSON: {"versions":[{"text":"","hashtags":["#tag"]}]}`,
-    user: `SHOP: ${org?.name || ""}\nSHOP INFO: ${org?.ai?.knowledge?.slice(0, 1500) || "-"}\n${picked.length ? `PRODUCTS:\n${picked.map(productLine).join("\n")}\n` : ""}BRIEF: ${topic || "-"}`,
+    user: `SHOP: ${org?.name || ""}\nSHOP INFO: ${org?.ai?.knowledge?.slice(0, 1500) || "-"}\n${picked.length ? `PRODUCTS:\n${picked.map((p) => productLine(p, tz)).join("\n")}\n` : ""}BRIEF: ${topic || "-"}`,
     temperature: 0.8,
   });
   res.json((out.versions || []).map((v) => ({ text: String(v.text || ""), hashtags: (v.hashtags || []).map((h) => (String(h).startsWith("#") ? h : "#" + h)) })));

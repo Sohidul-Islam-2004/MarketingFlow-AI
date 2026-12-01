@@ -1,12 +1,13 @@
 // Content engine (SRS 7.3, 7.4): plans, captions, ad copy, scripts, rewrites. The model gets only approved facts
 // (brand, products, approved offers), and every text is checked by code before anyone sees it.
-const { Brand, Persona, ContentPillar, Offer, ContentBrief, ContentIdea, ContentVariant, ContentItem, StrategyDoc, HashtagSet, CopyTemplate, Product, Organization } = require("../models");
+const { Brand, Persona, ContentPillar, Offer, ContentBrief, ContentIdea, ContentVariant, ContentItem, StrategyDoc, HashtagSet, CopyTemplate, CreativeVariant, CreativeAsset, Product, Organization } = require("../models");
 const { fail } = require("../lib/errors");
 const { priceOf, fullPriceOf } = require("./stock");
 const { activeOffer, offerLabel } = require("../lib/offer");
 const gateway = require("../ai/gateway");
 const V = require("../ai/validate");
 const taxonomy = require("./taxonomy");
+const time = require("../lib/time");
 
 const FORMATS = { Facebook: ["text", "image", "carousel", "reel"], Instagram: ["image", "carousel", "reel"] }; // only what the API can publish
 const SENSITIVE = /(religio|muslim|hindu|christian|ধর্ম|হিন্দু|মুসলিম|politic|রাজনী|caste|ethnic|race\b|sexual|gay|lesbian|disab|প্রতিবন্ধী|pregnan|গর্ভবতী|illness|diabet|রোগী|criminal|union member)/i;
@@ -55,9 +56,16 @@ function checkText(text, { brand, allowedAmounts = [], factsText = "", link = ""
 /* ---------- generation ---------- */
 const KINDS = { caption: "content.caption", ad: "content.ad", script: "content.script", product: "content.product", rewrite: "content.rewrite", translate: "content.translate" };
 
+// The shop's own library: a template of this kind and language, for this platform and goal when it says so
+async function libraryTemplate(org, kind, { platform, language, goal = "" }) {
+  if (!["caption", "ad"].includes(kind)) return null;
+  const rows = await CopyTemplate.find({ organizationId: org, kind, language, active: { $ne: false }, platform: { $in: ["", null, platform] }, goal: { $in: ["", null, goal] } }).sort({ uses: 1, updatedAt: -1 }).lean();
+  return rows.sort((a, b) => (b.platform ? 1 : 0) + (b.goal ? 1 : 0) - (a.platform ? 1 : 0) - (a.goal ? 1 : 0))[0] || null;
+}
+
 // A template filled with facts: used when no model runs, and for hashtags / CTAs before any model is asked (FR-MKT-GEN-08)
 async function templated(org, kind, f, { platform, language }) {
-  const t = await CopyTemplate.findOne({ organizationId: org, kind: kind === "ad" ? "ad" : "caption", language: { $in: [language, "bn"] } }).lean();
+  const t = await libraryTemplate(org, kind, { platform, language }) || (await CopyTemplate.findOne({ organizationId: org, kind: kind === "ad" ? "ad" : "caption", language: { $in: [language, "bn"] }, active: { $ne: false } }).lean());
   const p = f.products[0];
   const price = p ? `৳${Math.min(...p.variants.map((v) => priceOf(p, v)))}` : "";
   const fill = (s) => s.replace(/\{product\}/g, p?.name || f.brand.name).replace(/\{price\}/g, price).replace(/\{brand\}/g, f.brand.name).replace(/\{offer\}/g, f.offer?.name || "").replace(/\{cta\}/g, "ইনবক্সে অর্ডার করুন");
@@ -82,18 +90,52 @@ async function generate(org, input) {
     ? `Instruction: ${kind === "translate" ? `translate to ${language}` : `${input.instruction || "make it clearer"}; tone: ${input.tone || f.brand.voice?.tone}; length: ${input.length || "same"}`}\nLANGUAGE: ${language}\n${V.untrusted(input.text, "text")}`
     : `${f.text}\n\nTASK: ${kind} for ${platform}. LANGUAGE: ${language}. TONE: ${input.tone || f.brand.voice?.tone || "friendly"}. LENGTH: ${input.length || "medium"}.\nGOAL: ${input.goal || "sales"}. AUDIENCE: ${input.audience || "general"}. CTA: ${input.cta || "message to order"}.${input.topic ? `\nTOPIC: ${V.untrusted(input.topic, "topic")}` : ""}${platform === "Instagram" ? "\nInstagram: first line is the hook, no links in the text, up to 10 hashtags." : "\nFacebook: conversational, at most 4 hashtags."}`;
   if (kind === "rewrite" || kind === "translate") { if (String(input.text || "").trim().length < 3) throw fail(400, "Write the text first"); }
+  // Libraries before the model (FR-MKT-GEN-08): a request without special wishes is answered from the shop's own template
+  const plain = !input.topic && !input.instruction && !input.fresh && input.mode !== "ai" && f.products.length > 0;
+  const own = plain ? await libraryTemplate(org, kind, { platform, language, goal: input.goal || "" }) : null;
+  const setTags = ["caption"].includes(kind) ? await hashtags(org, input.pillar) : [];
   const allowed = [...f.amounts, ...V.amountsIn(input.text || ""), ...V.percentsIn(input.text || "")];
   const r = await gateway.run({
     org, task: KINDS[kind], user: ask, language: ["script"].includes(kind) ? "any" : language, brand: f.brand, factsText: f.text + (input.text || ""), grounding: allowed, fresh: !!input.fresh, cacheTags: f.tags,
+    rule: own ? async () => { await CopyTemplate.updateOne({ _id: own._id, organizationId: org }, { $inc: { uses: 1 } }, { timestamps: false }); return templated(org, kind, f, { platform, language }); } : undefined,
     checkText: (d) => { const { missing, hashtags: _h, cta: _c, label: _l, ...rest } = d; return rest; },
     degraded: () => templated(org, kind, f, { platform, language }),
   });
+  // Hashtags of the library come first; the model's own only fill up what the platform allows
+  if (kind === "caption" && setTags.length) r.data = { ...r.data, hashtags: [...new Set([...setTags, ...(r.data.hashtags || [])].map((h) => (String(h).startsWith("#") ? String(h) : `#${h}`)))].slice(0, platform === "Instagram" ? 10 : 4) };
   if (r.data.missing?.some((m) => String(m).trim().length > 3) && !f.products.length && kind === "product") throw fail(400, `The writer needs: ${r.data.missing.filter(Boolean).join("; ")}`, "NEED_INFO");
   const texts = V.textsOf(r.data).join("\n");
   const flags = checkText(texts, { brand: f.brand, allowedAmounts: allowed, factsText: f.text, offer: f.offer, strictAmounts: kind !== "translate" });
   const needsReview = flags.some((x) => x.level === "review" || x.level === "block");
   const row = await ContentVariant.create({ organizationId: org, briefId: input.briefId || null, kind, platform, language, text: r.data, sources: f.sources, flags, needsReview, model: r.model, label: input.label || "" });
-  return { id: row._id, kind, platform, language, data: r.data, flags, needsReview, sources: f.sources, missing: (r.data.missing || []).filter((m) => String(m).trim().length > 3), model: r.model, cached: r.cache === "hit", degraded: !!r.degraded };
+  return { id: row._id, kind, platform, language, data: r.data, flags, needsReview, sources: f.sources, missing: (r.data.missing || []).filter((m) => String(m).trim().length > 3), model: r.model, source: r.cache === "rule" ? "library" : r.cache === "hit" ? "cache" : r.degraded ? "template" : "ai", cached: r.cache === "hit", degraded: !!r.degraded };
+}
+
+// Several ad texts and several designs for one test (WF-MKT-003, FR-MKT-CRE-06): every one waits for its own approval
+async function adVariants(org, input, user) {
+  const g = await generate(org, { ...input, kind: "ad" });
+  const group = `${input.label || "Variants"} ${new Date().toISOString().slice(0, 16).replace("T", " ")}`;
+  const rows = [];
+  for (const [i, v] of (g.data.variants || []).slice(0, 4).entries()) rows.push(await CreativeVariant.create({ organizationId: org, kind: "copy", group, label: v.label || `Text ${String.fromCharCode(65 + i)}`, copy: v, campaignId: input.campaignId || null, contentVariantId: g.id, hypothesis: String(input.hypothesis || v.label || ""), createdBy: user?.id || null }));
+  if (input.templates?.length || input.presets?.length) {
+    const creative = require("./creative");
+    for (const templateKey of [].concat(input.templates?.length ? input.templates : ["product_focus"]).slice(0, 4)) {
+      const made = await creative.make(org, { templateKey, presets: input.presets?.length ? input.presets : ["square"], brandId: input.brandId, productId: input.productIds?.[0], campaignId: input.campaignId, label: input.label, hypothesis: input.hypothesis, copy: {}, group }, user);
+      rows.push(...made);
+    }
+  }
+  return { group, variants: rows, copy: g };
+}
+// One decision per variant; texts with unproved claims need the claim review first
+async function decideVariant(org, id, { approve, note = "" }, user) {
+  const v = await CreativeVariant.findOne({ _id: id, organizationId: org });
+  if (!v) throw fail(404, "Variant not found");
+  if (!approve && !String(note).trim()) throw fail(400, "Write why it is rejected");
+  if (approve && v.contentVariantId) { const t = await ContentVariant.findOne({ _id: v.contentVariantId, organizationId: org }).lean(); if (t?.needsReview && !t.reviewedBy) throw fail(409, `A person has to review this text first: ${(t.flags || []).map((f) => f.check).join(", ")}`, "NEEDS_REVIEW"); }
+  if (approve && v.assetId) { const a = await CreativeAsset.findOne({ _id: v.assetId, organizationId: org }); if (a && a.approval !== "approved") { if (!a.rights?.licence) throw fail(400, "Write the licence of the picture first"); Object.assign(a, { approval: "approved", approvedBy: user.name }); await a.save(); } }
+  Object.assign(v, { approval: approve ? "approved" : "rejected", approvedBy: user.name, approvedAt: new Date(), note: String(note).slice(0, 300) });
+  await v.save();
+  return v.toObject();
 }
 
 /* ---------- planning ---------- */
@@ -118,21 +160,32 @@ async function plan(org, { brandId, briefId, from, days = 7, perWeek = 5, goal =
   const [pillars, personas, posts] = await Promise.all([ContentPillar.find({ organizationId: org, active: true }).lean(), Persona.find({ organizationId: org }).lean(), ContentItem.find({ organizationId: org }).select("title text createdAt").sort({ createdAt: -1 }).limit(30).lean()]);
   const recent = posts.map((p) => ({ title: p.title || p.text.slice(0, 60), text: `${p.title} ${p.text}`, at: p.createdAt }));
   const formats = [...new Set(platforms.flatMap((p) => FORMATS[p] || FORMATS.Facebook))];
-  const n = Math.max(1, Math.min(10, Math.round((days / 7) * perWeek)));
+  const n = Math.max(1, Math.min(90, Math.round((days / 7) * perWeek))); // a month of daily posts is fine (FR-MKT-PLN-01)
   const funnel = ["awareness", "consideration", "conversion", "retention"];
-  const fallback = () => ({ ideas: Array.from({ length: n }, (_, i) => { const pl = pillars[i % Math.max(1, pillars.length)]; const p = f.products[i % Math.max(1, f.products.length)]; return { day: Math.floor((i * days) / n) + 1, topic: `${pl?.name || "product"}: ${p?.name || f.brand.name}`, hook: p?.name || f.brand.name, message: p ? `${p.name} ৳${priceOf(p, p.variants[0])}` : "", cta: "ইনবক্স করুন", funnel: funnel[i % 4], format: formats[i % formats.length], pillar: pl?.name || "product", direction: "Use the product photo with the brand template" }; }) });
-  const r = await gateway.run({
-    org, task: "content.plan", maxTokens: 600 + n * 300, timeoutMs: 240e3, brand: f.brand, factsText: f.text, grounding: f.amounts, cacheTags: f.tags, fresh: true,
-    user: `${f.text}\nGOAL: ${goal}. DAYS: ${days}. IDEAS: ${n}. LANGUAGE of hook, message and CTA: ${language}.\nALLOWED FORMATS: ${formats.join(", ")}\nPILLARS: ${pillars.map((p) => `${p.name} ${p.share}%`).join(", ")}\nAUDIENCES: ${personas.map((p) => `${p.name}: ${String(p.needs || "").replace(/(under|below|within)?\s*(৳|tk\.?|bdt)?\s*[\d০-৯][\d০-৯,.]*\s*(taka|tk|টাকা)?/gi, " ").trim()}`).join("; ") || "general"}\nRECENT TOPICS (don't repeat): ${recent.slice(0, 12).map((x) => x.title).join("; ")}`,
-    validate: (d) => (Array.isArray(d.ideas) && d.ideas.length ? [] : ["ideas is empty"]), degraded: fallback,
-  });
+  const fallback = (count = n, first = 0) => ({ ideas: Array.from({ length: count }, (_, k) => { const i = first + k; const pl = pillars[i % Math.max(1, pillars.length)]; const p = f.products[i % Math.max(1, f.products.length)]; return { day: Math.floor((i * days) / n) + 1, topic: `${pl?.name || "product"}: ${p?.name || f.brand.name}`, hook: p?.name || f.brand.name, message: p ? `${p.name} ৳${priceOf(p, p.variants[0])}` : "", cta: "ইনবক্স করুন", funnel: funnel[i % 4], format: formats[i % formats.length], pillar: pl?.name || "product", direction: "Use the product photo with the brand template" }; }) });
+  // A model writes a few ideas at a time; each part knows the topics of the parts before it
+  const PART = 8, all = [];
+  let degraded = false;
+  for (let first = 0; first < n; first += PART) {
+    const count = Math.min(PART, n - first), dayFrom = Math.floor((first * days) / n) + 1, dayTo = Math.max(dayFrom, Math.floor(((first + count) * days) / n));
+    const before = [...all.map((i) => i.topic), ...recent.slice(0, 12).map((x) => x.title)].slice(0, 24);
+    const r = degraded ? { data: fallback(count, first) } : await gateway.run({
+    org, task: "content.plan", maxTokens: 600 + count * 300, timeoutMs: 240e3, brand: f.brand, factsText: f.text, grounding: f.amounts, cacheTags: f.tags, fresh: true,
+    user: `${f.text}\nGOAL: ${goal}. DAYS: ${days === 1 ? 1 : `${dayFrom} to ${dayTo}`} (the field "day" is a number in this range). IDEAS: ${count}. LANGUAGE of hook, message and CTA: ${language}.\nALLOWED FORMATS: ${formats.join(", ")}\nPILLARS: ${pillars.map((p) => `${p.name} ${p.share}%`).join(", ")}\nAUDIENCES: ${personas.map((p) => `${p.name}: ${String(p.needs || "").replace(/(under|below|within)?\s*(৳|tk\.?|bdt)?\s*[\d০-৯][\d০-৯,.]*\s*(taka|tk|টাকা)?/gi, " ").trim()}`).join("; ") || "general"}\nRECENT TOPICS (don't repeat): ${before.join("; ")}`,
+    validate: (d) => (Array.isArray(d.ideas) && d.ideas.length ? [] : ["ideas is empty"]), degraded: () => fallback(count, first),
+    });
+    degraded ||= !!r.degraded; // no model now: the rest comes from the template as well, without waiting
+    const part = r.data.ideas.slice(0, count).map((i) => ({ ...i, day: Math.max(dayFrom, Math.min(dayTo, Math.round(Number(i.day) || dayFrom))) }));
+    all.push(...part, ...(part.length < count ? fallback(count - part.length, first + part.length).ideas : []));
+  }
   const ideas = [];
-  for (const i of r.data.ideas.slice(0, n)) {
+  const tz = await time.tzOf(org);
+  for (const i of all) {
     const day = Math.max(1, Math.min(days, Math.round(Number(i.day) || 1)));
-    const when = new Date(start); when.setDate(when.getDate() + day - 1); when.setUTCHours(13, 0, 0, 0);
+    const when = time.at(time.addDays(time.ymd(start, tz), day - 1), "19:00", tz);
     ideas.push(await ContentIdea.create({ organizationId: org, briefId: briefId || null, brandId: brandId || null, date: when, topic: String(i.topic || "").slice(0, 200) || "Idea", hook: String(i.hook || ""), message: String(i.message || ""), cta: String(i.cta || ""), funnel: funnel.includes(i.funnel) ? i.funnel : "awareness", format: formats.includes(i.format) ? i.format : formats[0], pillar: String(i.pillar || ""), direction: String(i.direction || ""), overlap: overlap(`${i.topic} ${i.message}`, recent) }));
   }
-  return { ideas, degraded: !!r.degraded };
+  return { ideas, degraded };
 }
 
 async function strategy(org, { brandId, goal = "grow sales", period = "3 months" }, user) {
@@ -149,4 +202,4 @@ async function strategy(org, { brandId, goal = "grow sales", period = "3 months"
 }
 const checkPersona = (p) => { if (SENSITIVE.test(V.textsOf(p).join(" "))) throw fail(400, "Audiences must not use sensitive or protected characteristics (religion, politics, health, ethnicity…)"); };
 
-module.exports = { FORMATS, KINDS, SENSITIVE, brandOf, facts, liveOffers, checkText, generate, hashtags, plan, strategy, checkPersona, overlap, briefsDue: (org) => ContentBrief.find({ organizationId: org, status: "approved" }).lean() };
+module.exports = { FORMATS, KINDS, SENSITIVE, brandOf, facts, liveOffers, checkText, generate, adVariants, decideVariant, libraryTemplate, hashtags, plan, strategy, checkPersona, overlap, briefsDue: (org) => ContentBrief.find({ organizationId: org, status: "approved" }).lean() };

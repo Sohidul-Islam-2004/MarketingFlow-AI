@@ -1,7 +1,7 @@
 // Customer inbox: chats, staff replies, AI on/off, order draft, and the test simulator.
 const router = require("express").Router();
 const crypto = require("crypto");
-const { Conversation, Order, Product, Organization } = require("../models");
+const { Conversation, Message, Order, Product, Organization } = require("../models");
 const { handle, fail } = require("../lib/errors");
 const { escapeRegex } = require("../lib/utils");
 const { needBranch } = require("../platform/permissions");
@@ -36,7 +36,11 @@ router.get("/", handle(async (req, res) => {
   if (tab === "mine") q.assignedTo = req.user.id;
   for (const k of ["channel", "department", "priority"]) if (req.query[k]) q[k] = String(req.query[k]);
   if (req.branchIds?.length) q.branchId = { $in: [...req.branchIds, null] };
-  if (req.query.q) { const re = new RegExp(escapeRegex(req.query.q), "i"); q.$or = [{ customerName: re }, { lastMessage: re }, { "draft.phone": re }]; }
+  if (req.query.q) { const re = new RegExp(escapeRegex(req.query.q), "i"); q.$or = [{ customerName: re }, { lastMessage: re }, { "draft.phone": re }];
+    // whole words anywhere in the history, by the index of the message collection
+    const hits = await Message.find({ organizationId: req.org, $text: { $search: `"${String(req.query.q).replace(/"/g, " ").trim()}"` } }).select("conversationId").limit(200).lean().catch(() => []);
+    if (hits.length) q.$or.push({ _id: { $in: [...new Set(hits.map((h) => h.conversationId))] } });
+  }
   const [rows, needsHuman, aiOn] = await Promise.all([
     Conversation.find(q).select("-messages").sort({ updatedAt: -1 }).limit(200).lean(),
     Conversation.countDocuments({ organizationId: req.org, status: "needs_human" }),
@@ -55,9 +59,18 @@ router.get("/:id", handle(async (req, res) => {
   const orders = await Order.find({ organizationId: req.org, $or: [{ conversationId: c._id }, ...(draft.phone ? [{ phone: draft.phone }] : [])] }).sort({ createdAt: -1 }).limit(5).lean();
   res.json({
     ...c.toJSON(), customerName: displayName(c), aiOn: await shopAiOn(req.org),
-    canReply: messenger.canReply(c), simulator: messenger.isSimulator(c),
+    canReply: messenger.canReply(c, { human: true }), replyWindow: messenger.replyWindow(c), simulator: messenger.isSimulator(c),
     totals: agent.draftTotal(draft), missing: draft.status === "placed" ? [] : agent.draftMissing(draft), orders,
   });
+}));
+
+// The whole history, page by page (the chat itself holds the newest 300): ?before=<time>
+router.get("/:id/messages", handle(async (req, res) => {
+  const c = await findConversation(req);
+  const before = new Date(req.query.before || Date.now() + 1000);
+  if (isNaN(before)) throw fail(400, "Not a time");
+  const rows = await Message.find({ organizationId: req.org, conversationId: c._id, at: { $lt: before } }).sort({ at: -1 }).limit(100).lean();
+  res.json({ rows: rows.reverse(), more: rows.length === 100 });
 }));
 
 // Staff reply. The AI pauses for this chat so the two don't talk over each other.
@@ -67,7 +80,7 @@ router.post("/:id/reply", handle(async (req, res) => {
   const c = await findConversation(req);
   await messenger.oneAtATime(`${req.org}:${c.psid}`, async () => {
     const fresh = await Conversation.findById(c._id);
-    await messenger.sendText(req.org, fresh, text);
+    await messenger.sendText(req.org, fresh, text, [], { human: true });
     messenger.addMessage(fresh, "agent", text);
     await support.replied(req.org, fresh, req.user.id);
     fresh.suggestion = null;

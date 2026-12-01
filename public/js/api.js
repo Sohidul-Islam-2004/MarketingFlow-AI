@@ -35,6 +35,7 @@ export async function api(url, options = {}) {
     if (!proof.res.ok) throw new Error(proof.data.error || "Wrong code");
     ({ res, data } = await whole(url, options));
   }
+  if (res.status === 403 && data.code === "MFA_SETUP" && location.hash !== "#security" && !url.startsWith("/api/admin")) location.hash = "security"; // the workspace asks for two-step login
   if (res.status === 401 && ["LOGIN_REQUIRED", "MFA_REQUIRED"].includes(data.code) && !url.startsWith("/api/auth/")) window.dispatchEvent(new Event("logged-out"));
   if (res.status === 403 && data.code === "ACCOUNT_BLOCKED") location.reload(); // suspended or plan ended: show that screen
   if (!res.ok) throw Object.assign(new Error(data.error || `Request failed (${res.status})`), { code: data.code });

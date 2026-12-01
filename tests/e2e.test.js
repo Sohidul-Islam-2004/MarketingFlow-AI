@@ -1,6 +1,7 @@
 // Live end-to-end test against the running stack (SRS 19).   npm run test:e2e   (BASE_URL, default http://localhost:3100)
 // It makes its own workspaces and leaves the other data alone. Needs SANDBOX_MODE=on and ALLOW_SIGNUP=on.
-const { test, before } = require("node:test");
+const { test, before, after } = require("node:test");
+const { cleanup } = require("./cleanup");
 const assert = require("node:assert/strict");
 const crypto = require("crypto");
 const fs = require("fs");
@@ -34,6 +35,7 @@ const totp = (secret, step = Math.floor(Date.now() / 30000)) => { const bits = [
 const A = new Client("A"), B = new Client("B"), admin = new Client("admin");
 const S = {}; // things the tests share
 
+after(() => cleanup(run));
 before(async () => {
   const signup = async (c, n, business) => c.post("/api/auth/signup", { name: n, email: `${n.toLowerCase()}.${run}@example.com`, password: "Passw0rd!x", business });
   await signup(A, "Alpha", `Alpha Fashion ${run}`);

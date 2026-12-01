@@ -16,6 +16,7 @@
 | Meta Business Verification and App Review | developers.facebook.com |
 | SMTP, payment gateways, couriers set to live | `.env`, Payments → Gateways, Fulfilment → Couriers |
 | Benchmark run on the production GPU, content rated by people | Super Admin → AI usage → Benchmark |
+| `BACKUP_PASSPHRASE` set, `./backups` copied to another machine; `METRICS_TOKEN` set and scraped | `.env` |
 | `TOKEN_ENC_KEY` stored in a safe place. Without it saved tokens can't be read | password manager |
 | Managed MongoDB replica set (3 nodes), Redis with persistence, S3 storage | `DATABASE_URL`, `REDIS_URL`, `S3_*` |
 
@@ -26,15 +27,23 @@
 ## Backup and restore
 
 ```bash
-# every night (cron); keep 14 days, copy off the machine
-docker exec mf2-mongo mongodump --archive --gzip --oplog > backup-$(date +%F).gz
+# mf2-backup does it every night (BACKUP_HOUR, UTC) into ./backups, keeps BACKUP_KEEP_DAYS, and restores the newest one into a
+# scratch database every Friday. Super Admin → System settings → Health shows the last one; a failed or old one is an alert.
+docker exec mf2-backup sh /scripts/backup.sh now          # one now
+docker exec mf2-backup sh /scripts/backup.sh verify       # the newest one can be restored (nothing live is touched)
 docker exec mf2-n8n-postgres pg_dump -U n8n n8n | gzip > n8n-$(date +%F).sql.gz     # only if n8n is used; the workflow itself is in the repository
-docker run --rm -v marketingflow-ai-v2_minio_data:/d -v "$PWD":/b alpine tar czf /b/files-$(date +%F).tgz -C /d .
-# restore into an empty database, then start the app
-docker exec -i mf2-mongo mongorestore --archive --gzip --oplogReplay --drop < backup-2026-11-30.gz
+# put one back
+docker compose -p marketingflow-ai-v2 stop web worker
+docker exec mf2-backup sh /scripts/restore.sh db-20261201-200000.archive.gz --yes
+docker exec mf2-backup sh /scripts/restore.sh files-20261201-200000.tar.gz --yes
+docker compose -p marketingflow-ai-v2 up -d
 ```
 
-Point-in-time: keep the oplog (`mongodump --oplog` nightly + oplog tailing) or use a managed cluster with PITR. **Test the restore every quarter** on another machine: log in, open an order, open a file, send a test chat. Redis holds queues and cache only; losing it loses waiting jobs (webhooks are saved in MongoDB and recovered by WF-SYS-001).
+Copy `./backups` to another place (it is on the same computer), and set `BACKUP_PASSPHRASE` (AES-256; keep it elsewhere). Point-in-time: a managed cluster with PITR. **Test the restore every quarter** on another machine: log in, open an order, open a file, send a test chat. Redis holds queues and cache only; losing it loses waiting jobs (webhooks are saved in MongoDB and recovered by WF-SYS-001).
+
+## Changing the master key
+
+Every secret has its own data key, locked with `TOKEN_ENC_KEY`. To change it: put the old one in `TOKEN_ENC_KEYS_OLD`, a new one in `TOKEN_ENC_KEY`, restart web and worker, run `docker exec mf2-worker node scripts/rotate-keys.js` (`--dry` counts). When it says 0 left, empty `TOKEN_ENC_KEYS_OLD`. The app can be used meanwhile.
 
 ## Incidents
 
@@ -51,11 +60,14 @@ Point-in-time: keep the oplog (`mongodump --oplog` nightly + oplog tailing) or u
 | Redis full | `docker exec mf2-redis redis-cli info memory`; policy is noeviction on purpose |
 | Suspicious login | Workspace → Audit; Team → disable the person; they are logged out within 15 seconds |
 | Someone asks to be deleted | Workspace → Audit → Data → Erase a person |
+| "Too many meta calls for this shop" | One shop uses up its share (`OUTBOUND_META` per minute), or Meta asked it to slow down: it goes on by itself |
+| Alert "the backup failed" | `docker logs mf2-backup`; disk full, or the folder is not writable |
+| Everybody of a workspace sees "needs two-step login" | Its owner switched it on (Setup → Policies). One person without a phone: their recovery codes |
 | Paid AI expense is not 0 | Super Admin → AI usage → Paid-AI lock → Revoke |
 
 ## Monitoring
 
-`/api/ready` (database, Redis) for the load balancer. Super Admin → System settings → Health: queues, webhooks, publishing, accounts, workflow runs, dead letters. Super Admin → AI usage: latency, errors, cache, cost per shop. Logs go to stdout: ship them with your log agent. Every response has `X-Request-Id`, which is also in the audit log.
+`/api/ready` (database, Redis) for the load balancer. `/metrics` for Prometheus on web and worker (`Authorization: Bearer METRICS_TOKEN`): requests, times, queues, AI answers by task and model, tokens, waiting requests per model, provider health, calls to outside services. Log lines are JSON with `tenantId`, `userId` and `requestId` (`LOG_FORMAT=text` to read along). Super Admin → System settings → Health: queues, webhooks, publishing, accounts, workflow runs, dead letters. Super Admin → AI usage: latency, errors, cache, cost per shop. Logs go to stdout: ship them with your log agent. Every response has `X-Request-Id`, which is also in the audit log.
 
 ## Data retention (days, per shop in Workspace → Audit → Data)
 

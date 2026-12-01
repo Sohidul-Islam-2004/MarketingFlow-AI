@@ -12,6 +12,7 @@ const targetSchema = new Schema(
     permalink: { type: String, default: null },
     error: { type: String, default: null },
     attempts: { type: Number, default: 0 },
+    mediaType: { type: String, default: "" }, // video: watch time is read for it
     containerId: { type: String, default: null }, // Instagram: the media container while Instagram prepares it
   },
   { _id: false }
@@ -63,6 +64,7 @@ const contentItemSchema = new Schema(
     lockedUntil: { type: Date, default: null },
     lastError: { type: String, default: null },
     offer: { type: postOfferSchema, default: null },
+    occasion: { type: String, default: "" }, // Eid, launch, sale… (seasonal / event / launch calendar)
   },
   options
 );

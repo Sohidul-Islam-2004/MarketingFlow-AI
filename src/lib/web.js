@@ -121,6 +121,7 @@ function metaOf(html) {
 // fetch() to an address a shop typed (its own website): never into our own network, redirects are checked too
 async function safeFetch(url, options = {}) {
   let current = String(url);
+  await require("./outbound").take("store");
   for (let hop = 0; hop < 4; hop++) {
     await checkAddress(current, { anyPort: true });
     const res = await fetch(current, { ...options, redirect: "manual" });

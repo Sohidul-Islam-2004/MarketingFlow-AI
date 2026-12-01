@@ -1,6 +1,6 @@
 // Live test of the queue-mode n8n and its workflow "MarketingFlow AI V2": signature, all workflows, AI lanes, callbacks.
 //   npm run test:n8n     Needs the stack (ORCHESTRATION_ENGINE=n8n), SANDBOX_MODE=on and ALLOW_SIGNUP=on.
-const { test, before } = require("node:test");
+const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const crypto = require("crypto");
 const { execFileSync } = require("child_process");
@@ -16,6 +16,7 @@ const stepKey = () => crypto.createHmac("sha256", process.env.N8N_CALLBACK_SECRE
 const internal = (url, body, headers = { "x-mf-key": stepKey() }) => fetch(`${BASE}/internal${url}`, { method: "POST", headers: { "Content-Type": "application/json", Connection: "close", ...headers }, body: JSON.stringify(body) });
 
 before(async () => { await s.start(); org = s.org; });
+after(() => s.stop());
 
 test("n8n runs in queue mode: Redis, one encryption key, its worker does the work (WF-03)", async () => {
   assert.equal((await call("GET", "/api/automation")).engine, "n8n");

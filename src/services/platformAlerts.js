@@ -47,6 +47,9 @@ async function wanted(now = new Date()) {
       if (left <= 0) out.push({ ...who, key: `credits:${c._id}:${day(c.subscription.renewsAt || now)}`, kind: "credits", severity: "warning", title: `${c.name}: no AI credits left`, message: "Their AI stops until the renewal or until you give credits" });
     }
   }
+  // the daily backup: failed, or none for more than a day and a half
+  const b = (await M.Setting.findById("backup").lean())?.value;
+  if (b && (!b.ok || now - new Date(b.at) > 36 * 3600e3)) out.push({ key: `backup:${day(b.at)}:${b.ok}`, kind: "backup", severity: "critical", title: b.ok ? `The last backup is from ${day(b.at)}` : "The backup failed", message: "Look at docker logs mf2-backup", view: "admin-health" });
   for (const p of await M.SubscriptionPayment.find({ status: "pending" }).lean()) out.push({ key: `payment:${p._id}`, kind: "payment", severity: "warning", orgId: p.organizationId, title: `${p.customerName}: ${p.currency} ${p.amount} is waiting for verification`, message: `${p.method} ${p.reference}`.trim(), view: "admin-payments?status=pending" });
   for (const a of await M.SocialAccount.find({ platform: { $in: ["Facebook", "Instagram"] }, $or: [{ status: { $ne: "active" } }, { health: { $nin: ["Connected", "Rate Limited", ""] } }] }).lean()) out.push({ key: `page:${a._id}:${a.health}`, kind: "page", severity: "warning", orgId: a.organizationId, title: `${a.accountName} (${a.platform}): ${a.health === "Connected" ? "needs a reconnect" : a.health}`, message: a.lastError || a.statusNote || "", view: "admin-pages" });
   out.push(...(await aiAlerts()));

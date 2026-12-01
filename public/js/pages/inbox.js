@@ -24,6 +24,7 @@ export async function render(root, params) {
 
   onAction(root, {
     tab: (el) => { state.tab = el.dataset.tab; drawList(); },
+    older: async () => { const c = state.chat, first = state.older?.id === c._id ? state.older.first : c.messages[0]?.at; const r = await get(`/api/inbox/${c._id}/messages?before=${encodeURIComponent(first)}`); state.older = { id: c._id, first: r.rows[0]?.at || first, html: r.rows.map((m) => bubble(m, true, -1)).join("") + (state.older?.id === c._id ? state.older.html : "") }; if ($("#olderBox")) $("#olderBox").innerHTML = state.older.html; if (!r.more) document.querySelector('[data-action="older"]')?.remove(); },
     openChat: (el) => { state.openId = el.dataset.id; state.chat = null; $("#inbox").classList.add("show-chat"); $("#thread").innerHTML = loading(); return refreshAll(); },
     back: () => { state.openId = null; state.chat = null; $("#inbox").classList.remove("show-chat", "show-order"); return refreshAll(); },
     toggleOrder: () => $("#inbox").classList.toggle("show-order"),
@@ -127,7 +128,8 @@ async function drawChat(quiet = false) {
           ? `<a class="btn sm light" href="#settings?tab=ai" title="The AI is off for all chats">🤖 AI off · Settings</a>`
           : `<button class="btn sm ${c.aiPaused ? "" : "light"}" data-action="aiToggle">${c.aiPaused ? "🤖 Turn AI on" : "✋ Take over"}</button>`}
         ${moreMenu(`<button type="button" class="menu-item" data-action="assign">Assign…</button><button type="button" class="menu-item" data-action="closeChat">${c.status === "closed" ? "Reopen chat" : "Close chat"}</button>${c.simulator ? `<button type="button" class="menu-item danger" data-action="deleteChat">Delete test chat</button>` : ""}`)}</div></div>
-    <div class="messages" id="messages">${c.messages.map((m, i) => bubble(m, c.simulator, i)).join("")}</div>
+    ${c.replyWindow === "human_agent" && !c.simulator ? `<div class="note small">More than 24 hours passed. A person (not the AI) may still answer for 7 days, about the customer's question only, no promotion.</div>` : ""}
+    <div class="messages" id="messages">${c.messages.length >= 300 || state.older?.id === c._id ? `<button type="button" class="btn sm light" data-action="older">Earlier messages</button><div id="olderBox">${state.older?.id === c._id ? state.older.html : ""}</div>` : ""}${c.messages.map((m, i) => bubble(m, c.simulator, i)).join("")}</div>
     <div class="composer">
       ${c.simulator
         ? `<textarea id="replyBox" rows="1" placeholder="Write as the customer…"></textarea>

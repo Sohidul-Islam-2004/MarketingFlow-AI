@@ -1,6 +1,7 @@
 // Bugs that were found and fixed, checked against the running Docker stack:   npm run test:regression
 // It makes its own workspaces. Needs SANDBOX_MODE=on and ALLOW_SIGNUP=on.
-const { test, before } = require("node:test");
+const { test, before, after } = require("node:test");
+const { cleanup } = require("./cleanup");
 const assert = require("node:assert/strict");
 const crypto = require("crypto");
 const { execFileSync } = require("child_process");
@@ -31,6 +32,7 @@ const totp = (secret) => { const bits = [...secret].map((c) => B32.indexOf(c).to
 
 const A = client(), admin = client(), email = `reg.${run}@example.com`;
 let org;
+after(() => cleanup(run));
 before(async () => {
   await A.post("/api/auth/signup", { name: "Reg", email, password: "Passw0rd!x", business: `Regression ${run}` });
   await admin.post("/api/auth/login", { email: env.SUPER_ADMIN_EMAILS.split(",")[0], password: env.SEED_ADMIN_PASSWORD });
@@ -204,11 +206,249 @@ test("the stack stays on: restart policies, health checks, own n8n volumes, no l
   const names = ["mongo", "redis", "minio", "ollama", "web", "worker", ...(env.ORCHESTRATION_ENGINE === "n8n" ? ["n8n", "n8n-worker", "n8n-postgres"] : [])];
   for (const n of names) {
     const c = JSON.parse(docker("inspect", `mf2-${n}`))[0];
-    assert.equal(c.HostConfig.RestartPolicy.Name, "unless-stopped", n);
+    assert.equal(c.HostConfig.RestartPolicy.Name, "always", n);
     assert.equal(c.State.Health?.Status, "healthy", n);
   }
   for (const n of ["web", "worker"]) assert.equal(docker("inspect", `mf2-${n}`, "--format", "{{.HostConfig.Init}}"), "true", n);
   if (env.ORCHESTRATION_ENGINE === "n8n") { const vol = (n) => docker("inspect", n, "--format", "{{range .Mounts}}{{.Name}}{{end}}"); assert.notEqual(vol("mf2-n8n"), vol("mf2-n8n-worker"), "a shared crash journal"); }
+});
+
+/* ----- packages A, C, D, E, F ----- */
+const sku = async (stock = 20, price = 500) => { const x = await A.post("/api/products", { name: `P${Math.random().toString(36).slice(2, 8)} ${run}`, price, stock }); return { id: x._id, v: x.variants[0]._id }; };
+const order = (x, more = {}) => A.post("/api/orders", { customerName: "Buyer", phone: `017${String(Math.floor(Math.random() * 1e8)).padStart(8, "0")}`, address: "House 4, Road 2, Dhanmondi, Dhaka", district: "Dhaka", items: [{ productId: x.id, variantId: x.v, qty: 1 }], allowDouble: true, ...more });
+const member = async (role, more = {}) => { const c = client(), mail = `${role}.${Math.random().toString(36).slice(2, 7)}.${run}@example.com`; const r = await A.post("/api/team/invite", { name: role, email: mail, role, ...more }); const token = new URL(r.link.replace("#", "")).searchParams.get("token"); await c.post("/api/auth/set-password", { token, password: "Passw0rd!x" }); return c; };
+
+test("branch rights: stock, payments, parcels, returns and risk of another branch stay closed (ROLE-01)", async () => {
+  const [north, south] = [await A.post("/api/team/branches", { name: "North" }), await A.post("/api/team/branches", { name: "South" })];
+  const wh = await A.post("/api/inventory/warehouses", { name: `South store ${run}`, branchId: south._id }), whN = await A.post("/api/inventory/warehouses", { name: `North store ${run}`, branchId: north._id });
+  const x = await sku(30), os = await order(x, { branchId: south._id }), on = await order(x, { branchId: north._id });
+  const N = await member("fulfilment_officer", { branchIds: [north._id] }), F = await member("finance_officer", { branchIds: [north._id] }), I = await member("inventory_manager", { branchIds: [north._id] }), K = await member("risk_reviewer", { branchIds: [north._id] });
+  await A.post(`/api/orders/${os._id}/status`, { status: "confirmed" }); await A.post(`/api/orders/${on._id}/status`, { status: "confirmed" });
+  const ready = (await N.get("/api/fulfilment")).ready.map((o) => o._id);
+  assert.ok(ready.includes(on._id) && !ready.includes(os._id));
+  await N.no(403, "POST", "/api/fulfilment/shipments", { orderId: os._id }); await N.no(403, "GET", `/api/fulfilment/quote/${os._id}`);
+  const parcel = await A.post("/api/fulfilment/shipments", { orderId: os._id });
+  await N.no(403, "GET", `/api/fulfilment/shipments/${parcel._id}`);
+  await F.no(403, "POST", "/api/payments/start", { orderId: os._id, gateway: "sandbox" });
+  await A.post("/api/payments/confirm", { orderId: os._id, reference: `BANK${run}` });
+  assert.ok(!(await F.get("/api/payments")).payments.some((p) => p.orderId === os._id));
+  await F.no(403, "POST", "/api/payments/reconcile", { gateway: "bkash", from: "2026-01-01", to: "2026-01-02", rows: [] });
+  assert.ok(!(await I.get("/api/inventory")).warehouses.some((w) => w._id === wh._id));
+  await I.no(403, "POST", "/api/inventory/adjust", { productId: x.id, variantId: x.v, change: 1, reason: "restock", warehouseId: wh._id });
+  await I.no(403, "POST", "/api/inventory/adjust", { productId: x.id, variantId: x.v, change: 1, reason: "restock" });
+  await I.no(403, "POST", `/api/products/${x.id}/adjust`, { variantId: x.v, change: 1, reason: "restock" });
+  await I.post("/api/inventory/adjust", { productId: x.id, variantId: x.v, change: 2, reason: "restock", warehouseId: whN._id });
+  await I.no(404, "PUT", `/api/inventory/warehouses/${wh._id}`, { name: "Mine now" });
+  const risks = JSON.parse(mongo(`print(JSON.stringify(db.riskassessments.find({orderId:{$in:["${os._id}","${on._id}"]}}).toArray()))`));
+  assert.equal(risks.find((r) => r.orderId === os._id).branchId, south._id, "the record belongs to the branch of its order");
+  await K.no(403, "POST", `/api/risk/${risks.find((r) => r.orderId === os._id)._id}/review`, { decision: "release" });
+  await N.no(403, "POST", "/api/returns", { orderId: os._id, reason: "damaged" });
+});
+
+test("returns: the condition counts, disputes are opened and closed; COD is verified", async () => {
+  const x = await sku(), o = await order(x);
+  assert.ok((await A.post(`/api/orders/${o._id}/verify-cod`)).codVerified);
+  for (const s of ["confirmed", "packed", "shipped", "delivered"]) await A.post(`/api/orders/${o._id}/status`, { status: s });
+  const used = await A.post("/api/returns", { orderId: o._id, reason: "changed my mind", condition: "used" });
+  assert.equal(used.eligible, false); assert.ok(used.eligibility.find((c) => /condition/i.test(c.name) && !c.ok));
+  await A.post(`/api/returns/${used._id}/decide`, { approve: false, note: "used" });
+  const good = await A.post("/api/returns", { orderId: o._id, reason: "wrong size", condition: "unopened" });
+  assert.equal(good.eligible, true, JSON.stringify(good.eligibility));
+  await A.no(400, "POST", "/api/returns", { orderId: o._id, reason: "x y z", condition: "eaten" });
+  await A.no(400, "POST", `/api/returns/${good._id}/dispute`, { open: true });
+  assert.ok((await A.post(`/api/returns/${good._id}/dispute`, { open: true, note: "They say it was new" })).disputed);
+  await A.no(409, "POST", `/api/returns/${good._id}/dispute`, { open: true, note: "again" });
+  assert.ok(!(await A.post(`/api/returns/${good._id}/dispute`, { open: false, note: "Photo showed it" })).disputed);
+});
+
+test("exports are in the audit log (§15)", async () => {
+  await A.raw("GET", "/api/orders/export.csv");
+  const c = await A.post("/api/crm", { name: "Exported", phone: "01755550001" });
+  await A.raw("GET", `/api/crm/${c._id}/export`);
+  const log = (await A.get("/api/audit")).map((r) => r.action);
+  assert.ok(log.includes("orders.export") && log.includes("customer.export"), log.slice(0, 8).join());
+});
+
+test("calendar: filters, the shop's timezone is confirmed, versions come back, published by hand, saved filters", async () => {
+  await A.put("/api/settings/approvals", { content: false });
+  await A.put("/api/onboarding/workspace", { timezone: "Asia/Kolkata" });
+  const acc = `acc-${run}`;
+  mongo(`db.socialaccounts.insertOne({_id:"${acc}",organizationId:"${org}",platform:"Facebook",accountId:"demo-r${run}",accountName:"Demo",accessToken:"demo",status:"active",health:"Connected"})`);
+  const pillar = await A.post("/api/brand/pillars", { name: "Tips" });
+  const item = await A.post("/api/content", { text: "First text", accountIds: [acc], pillarId: pillar._id, occasion: "Eid" });
+  await A.put(`/api/content/${item._id}`, { text: "Second text", accountIds: [acc] });
+  const when = new Date(Date.now() + 3 * 86400e3).toISOString(), from = new Date().toISOString(), to = new Date(Date.now() + 9 * 86400e3).toISOString();
+  await A.post(`/api/content/${item._id}/schedule`, { scheduledAt: when });
+  const f = await A.get("/api/content/filters");
+  assert.equal(f.timezone, "Asia/Kolkata"); assert.ok(f.occasions.includes("Eid") && f.pillars.some((x) => x._id === pillar._id));
+  for (const [q, n] of [[`pillarId=${pillar._id}`, 1], ["pillarId=none", 0], ["occasion=Eid", 1], [`accountId=${acc}`, 1], ["platform=Instagram", 0], ["status=Scheduled", 1], ["q=second", 1]]) assert.equal((await A.get(`/api/content?${q}&from=${from}&to=${to}`)).length, n, q);
+  const move = { scheduledAt: new Date(Date.now() + 4 * 86400e3).toISOString() };
+  assert.equal((await A.no(409, "POST", `/api/content/${item._id}/move`, move)).code, "CONFIRM_TIMEZONE");
+  await A.no(409, "POST", `/api/content/${item._id}/move`, { ...move, timezone: "Asia/Dhaka" });
+  await A.post(`/api/content/${item._id}/move`, { ...move, timezone: "Asia/Kolkata" });
+  await A.post(`/api/content/${item._id}/unschedule`);
+  const v = (await A.get(`/api/content/${item._id}`)).versions;
+  assert.equal(v.at(-1).text, "First text");
+  assert.equal((await A.post(`/api/content/${item._id}/restore/${v.length - 1}`)).text, "First text");
+  assert.equal((await A.post(`/api/content/${item._id}/manual`, { permalink: "https://facebook.com/x" })).status, "Published");
+  const s = await A.post("/api/me/filters", { page: "calendar", name: "Eid", filter: { occasion: "Eid", bad: { x: 1 } } });
+  assert.deepEqual(s.filter, { occasion: "Eid" });
+  assert.equal((await A.get("/api/me/filters?page=calendar")).length, 1);
+  await A.ok("DELETE", `/api/me/filters/${s._id}`);
+  await A.put("/api/onboarding/workspace", { timezone: "Asia/Dhaka" });
+});
+
+test("days and months follow the shop's timezone, also with summer time", async () => {
+  await A.put("/api/onboarding/workspace", { timezone: "America/New_York" });
+  await new Promise((r) => setTimeout(r, 200));
+  mongo(`db.orders.insertOne({_id:"tz-${run}",organizationId:"${org}",orderNo:"TZ-${run}",status:"confirmed",customerName:"Tz",phone:"01799990000",address:"x",items:[],total:77,source:"manual",history:[],createdAt:new Date("2026-07-02T03:30:00Z"),updatedAt:new Date()})`);
+  let hit = false;
+  for (let i = 0; i < 70 && !hit; i++) { hit = (await A.get("/api/orders?from=2026-07-01&to=2026-07-01")).rows.some((o) => o._id === `tz-${run}`); if (!hit) await new Promise((r) => setTimeout(r, 1000)); } // the zone is remembered for a minute
+  assert.ok(hit, "23:30 in New York on 1 July is 1 July");
+  assert.ok(!(await A.get("/api/orders?from=2026-07-02&to=2026-07-02")).rows.some((o) => o._id === `tz-${run}`));
+  await A.put("/api/onboarding/workspace", { timezone: "Asia/Dhaka" });
+  mongo(`db.orders.deleteOne({_id:"tz-${run}"})`);
+});
+
+test("approvals have a talk; the library has search, tags and versions; variants are decided one by one", async () => {
+  const x = await sku(20, 30000), o = await order(x);
+  const a = (await A.get("/api/approvals")).find((r) => r.refId === o._id);
+  await A.post(`/api/approvals/${a._id}/comment`, { text: "Please call them first" });
+  assert.equal((await A.get(`/api/approvals/${a._id}`)).comments[0].text, "Please call them first");
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  const up = (extra, n) => { const f = new FormData(); f.append("file", new Blob([Buffer.concat([png, Buffer.from([n])])], { type: "image/png" }), "a.png"); for (const [k, v] of Object.entries({ name: `Pic ${run}`, licence: "own", ...extra })) f.append(k, v); return A.ok("POST", "/api/creative/assets", f); };
+  const one = await up({ tags: "eid,red", platform: "Facebook" }, 1), two = await up({ parentId: one._id }, 2);
+  assert.equal(two.version, 2);
+  assert.deepEqual((await A.get(`/api/creative/assets/${two._id}/versions`)).map((r) => r.version), [2, 1]);
+  assert.equal((await A.get("/api/creative/assets?q=eid&platform=Facebook")).length, 1);
+  assert.equal((await A.get("/api/creative/assets?platform=Instagram")).length, 0);
+  const size = await A.post("/api/creative/sizes", { key: `banner_${run.slice(-4)}`, name: "Banner", width: 900, height: 300, format: "jpeg" });
+  assert.ok((await A.get("/api/creative/presets")).presets[size.key]);
+  await A.no(400, "POST", "/api/creative/sizes", { key: "square", name: "x" });
+  const made = await A.post("/api/creative/make", { templateKey: "quote_card", presets: [size.key], copy: { headline: "Hi" } });
+  assert.deepEqual([made[0].width, made[0].height, made[0].asset.mimeType], [900, 300, "image/jpeg"]);
+  const jpg = await A.post(`/api/creative/assets/${made[0].assetId}/resize`, { preset: "keep", format: "webp" });
+  assert.equal(jpg.mimeType, "image/webp"); assert.equal(jpg.width, 900);
+  await A.no(400, "POST", `/api/creative/variants/${made[0]._id}/decide`, { approve: false });
+  assert.equal((await A.post(`/api/creative/variants/${made[0]._id}/decide`, { approve: true })).approval, "approved");
+});
+
+test("settings of the shop: duplicates, engagement formula, own segments; home and operations show the numbers", async () => {
+  await A.put("/api/settings/crm", { dedupThreshold: 0.95 }); await A.no(400, "PUT", "/api/settings/crm", { dedupThreshold: 2 });
+  for (const n of ["Rahim Uddin", "Rahim Uddn"]) await A.post("/api/crm", { name: n, phone: n.endsWith("in") ? "01755550011" : "", email: n.endsWith("in") ? "" : `r.${run}@example.org`, district: "Dhaka" });
+  mongo(`db.customers.updateMany({organizationId:"${org}",name:/Rahim/},{$set:{district:"Dhaka"}})`);
+  assert.equal((await A.get("/api/crm/duplicates")).length, 0); assert.ok((await A.get("/api/crm/duplicates?threshold=0.7")).length >= 1);
+  await A.put("/api/settings/analytics", { parts: ["comments"], per: "impressions" }); await A.no(400, "PUT", "/api/settings/analytics", { parts: ["password"], per: "reach" });
+  mongo(`db.insightsnapshots.insertOne({_id:"i-${run}",organizationId:"${org}",level:"post",metaId:"m-${run}",accountId:"x",day:new Date().toISOString().slice(0,10),kind:"organic",impressions:200,reach:100,engagement:{comments:10,reactions:50,videoViews:4,watchTimeSec:40},breakdown:""})`);
+  const an = await A.get("/api/analytics?days=7");
+  assert.equal(an.organic.now.engagementRate, 5); assert.match(an.organic.now.engagementFormula, /comments\) \/ impressions/); assert.equal(an.organic.now.avgWatchSec, 10);
+  assert.equal((await A.get("/api/analytics?days=7&contentId=none")).organic.now, null, "the post filter counts");
+  assert.ok((await A.get("/api/analytics/filters")).brands);
+  assert.equal((await A.post("/api/crm/segments/presets")).added, 4); assert.equal((await A.post("/api/crm/segments/presets")).added, 0);
+  await A.no(400, "POST", "/api/crm/segments", { name: "x", rules: [{ field: "religion", op: "eq", value: 1 }] });
+  const home = await A.get("/api/overview?period=7d");
+  assert.ok(home.marketing.content && home.marketing.spend && home.marketing.leads);
+  const ops = await A.get("/api/fulfilment/operations?days=30");
+  for (const k of ["delivery", "returns", "sla"]) assert.ok(ops[k], k);
+  assert.ok(ops.delivery.delivered >= 1 && ops.returns.requests >= 2);
+});
+
+test("products have several pictures, the first is the cover", async () => {
+  const x = await sku(), pic = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+  await A.post(`/api/products/${x.id}/photo`, { image: pic });
+  const { images } = await A.post(`/api/products/${x.id}/photos`, { image: pic });
+  assert.equal(images.length, 2);
+  const turned = await A.put(`/api/products/${x.id}/photos`, { images: [images[1], images[0], "/photos/of-somebody-else"] });
+  assert.deepEqual(turned.images, [images[1], images[0]]);
+  assert.equal((await A.get("/api/products")).find((p) => p._id === x.id).imageUrl, images[1]);
+  await A.ok("DELETE", `/api/products/${x.id}/photo`);
+  assert.deepEqual((await A.get(`/api/products/${x.id}/photos`)).images, [images[0]]);
+});
+
+test("a parcel is cancelled; where the courier has no address for it, a person confirms it", async () => {
+  const x = await sku(), o = await order(x);
+  await A.post(`/api/orders/${o._id}/status`, { status: "confirmed" });
+  const s = await A.post("/api/fulfilment/shipments", { orderId: o._id, courierKey: "manual" });
+  assert.equal((await A.post(`/api/fulfilment/shipments/${s._id}/cancel`)).status, "cancelled");
+});
+
+test("a chat order that is too big, or a question about what to buy: a person, or the rules", async () => {
+  const x = await A.post("/api/products", { name: `Gold watch ${run}`, price: 25000, stock: 3 }), cheap = await A.post("/api/products", { name: `Toy car ${run}`, price: 300, stock: 3 });
+  const s = await A.post("/api/inbox/simulate", { text: "৩১০ টাকার মধ্যে কী সাজেস্ট করবেন?" });
+  const c = await A.get(`/api/inbox/${s.conversationId}`), said = c.messages.filter((m) => m.from === "ai").at(-1);
+  assert.match(said.text, /Toy car/); assert.doesNotMatch(said.text, /Gold watch/); assert.equal(said.meta.via, "database");
+  assert.ok((await A.get(`/api/support/recommend?budget=500`)).matches.every((p) => p.price <= 500));
+  // the bot's order, confirmed by the customer
+  await A.put(`/api/inbox/${s.conversationId}/draft`, { name: "Rich", phone: "01766660001", address: "House 1, Road 1, Gulshan, Dhaka", district: "Dhaka", items: [{ productId: x._id, variantId: x.variants[0]._id, qty: 1 }] });
+  mongo(`db.conversations.updateOne({_id:"${s.conversationId}"},{$set:{"draft.status":"awaiting_confirm"}})`);
+  await A.post("/api/inbox/simulate", { text: "Confirm", conversationId: s.conversationId });
+  const after_ = await A.get(`/api/inbox/${s.conversationId}`);
+  assert.equal(after_.status, "needs_human"); assert.match(after_.handoffReason, /High-value order/); assert.ok(after_.aiPaused);
+  assert.ok(cheap._id);
+  const all = await A.get(`/api/inbox/${s.conversationId}/messages`);
+  assert.equal(all.rows.length, after_.messages.length, "every message is in its own collection");
+  assert.ok((await A.get(`/api/inbox?tab=all&q=${encodeURIComponent("সাজেস্ট")}`)).rows.some((r) => r._id === s.conversationId), "found by a word in the history");
+});
+
+test("a plan for a month has more than 10 ideas; texts come from the shop's own library first", async () => {
+  const x = await sku();
+  const plan = await A.post("/api/marketing/plan", { days: 30, perWeek: 5, platforms: ["Facebook"], language: "en", productIds: [x.id] });
+  assert.equal(plan.ideas.length, 21); assert.ok(new Set(plan.ideas.map((i) => i.date.slice(0, 10))).size >= 15, "spread over the month");
+  await A.post("/api/brand/copy-templates", { kind: "caption", name: "Own", text: "Library says: {product} {price}", language: "en" });
+  await A.post("/api/brand/hashtags", { name: "Own", tags: ["#ours"] });
+  const credits = (await A.get("/api/billing")).available, ask = { kind: "caption", platform: "Facebook", language: "en", productIds: [x.id] };
+  const g = await A.post("/api/marketing/generate", ask);
+  assert.equal(g.source, "library"); assert.match(g.data.caption, /Library says:.*৳500/); assert.ok(g.data.hashtags.includes("#ours"));
+  assert.equal((await A.get("/api/billing")).available, credits, "free");
+});
+
+test("numbers for Prometheus need the token; backups run and can be put back", async () => {
+  const head = (t) => fetch(`${BASE}/metrics`, { headers: t ? { Authorization: `Bearer ${t}` } : {} });
+  assert.equal((await head()).status, 401); assert.equal((await head("x".repeat(30))).status, 401);
+  const r = await head(env.METRICS_TOKEN), text = await r.text();
+  assert.equal(r.status, 200);
+  for (const m of ["mf_http_requests_total", "mf_http_request_seconds_bucket", "mf_queue_jobs", "mf_ai_provider_up", "mf_database_up 1"]) assert.ok(text.includes(m), m);
+  assert.match(execFileSync("docker", ["exec", "mf2-worker", "node", "-e", "fetch('http://127.0.0.1:3000/metrics',{headers:{Authorization:'Bearer '+process.env.METRICS_TOKEN}}).then(r=>r.text()).then(t=>console.log(t.includes('service=\"worker\"')))"]).toString(), /true/);
+  const run_ = (...x) => execFileSync("docker", ["exec", "mf2-backup", "sh", ...x], { env: { ...process.env, MSYS_NO_PATHCONV: "1" }, stdio: "pipe" }).toString();
+  assert.match(run_("/scripts/backup.sh", "now"), /backup db-/);
+  assert.match(run_("/scripts/backup.sh", "verify"), /verified db-.* \d{3,} documents/);
+  assert.throws(() => run_("/scripts/restore.sh", "db-x.archive.gz", "--yes"));
+  assert.ok((await admin.get("/api/admin/health")).backup.ok);
+});
+
+test("log lines are JSON and say which shop and request they belong to", async () => {
+  const id = `log-${run}`;
+  await A.raw("POST", "/api/analytics/reports", { days: 1 }, { "X-Request-Id": id });
+  const r = await A.raw("GET", "/api/orders", undefined, { "X-Request-Id": id });
+  assert.equal(r.headers.get("x-request-id"), id);
+  const lines = execFileSync("docker", ["logs", "--tail", "40", "mf2-web"]).toString().trim().split("\n").filter((l) => l.startsWith("{"));
+  assert.ok(lines.length && lines.every((l) => { const x = JSON.parse(l); return x.time && x.level && x.service === "web" && "tenantId" in x; }));
+});
+
+test("the benchmark gate is on: families that did not pass use rules and templates, and nothing is charged (AI-BENCH-04)", async () => {
+  const ai = await admin.get("/api/admin/ai");
+  assert.equal(ai.gate, true);
+  const passed = new Set(ai.routes.filter((r) => r.passed).map((r) => r.task));
+  const credits = (await A.get("/api/billing")).available, x = await sku();
+  const g = await A.post("/api/marketing/generate", { kind: "caption", platform: "Facebook", language: "en", productIds: [x.id], topic: `Gate ${run}`, mode: "ai" });
+  if (!passed.has("content.caption")) { assert.equal(g.source, "template"); assert.equal((await A.get("/api/billing")).available, credits); }
+  assert.ok(g.data.caption.length > 10);
+});
+
+test("the workspace can ask its admins for two-step login", async () => {
+  await A.no(400, "PUT", "/api/settings/security", { requireMfa: "admins" }); // not before the person has it
+  const b = client();
+  await b.post("/api/auth/signup", { name: "Owner", email: `mfa.${run}@example.com`, password: "Passw0rd!x", business: `Mfa ${run}` });
+  const id = (await b.get("/api/auth/me")).org;
+  mongo(`db.organizations.updateOne({_id:"${id}"},{$set:{"security.requireMfa":"admins"}})`);
+  const c = client();
+  await c.post("/api/auth/login", { email: `mfa.${run}@example.com`, password: "Passw0rd!x" });
+  assert.equal((await c.no(403, "GET", "/api/orders")).code, "MFA_SETUP");
+  assert.ok((await c.get("/api/auth/me")).needsMfa);
+  const { secret } = await c.post("/api/auth/mfa/setup");
+  await c.post("/api/auth/mfa/confirm", { code: totp(secret) });
+  await c.get("/api/orders");
+  await c.put("/api/settings/security", { requireMfa: "everyone" });
 });
 
 test("a new password doesn't replace the second step (last: it locks this login)", async () => {

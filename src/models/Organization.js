@@ -49,6 +49,7 @@ const organizationSchema = new Schema(
       duplicateHours: { type: Number, default: 48 },
       returnDays: { type: Number, default: 7 },
       returnNeedsProof: { type: Boolean, default: false },
+      returnConditions: { type: [String], default: ["unopened", "opened", "damaged", "wrong item"] }, // in what state an item may come back
       refundApproval: { type: Boolean, default: true },
       refundMfaOver: { type: Number, default: 5000 },
       riskHold: { type: [String], default: ["High", "Critical"] },
@@ -72,6 +73,16 @@ const organizationSchema = new Schema(
     widgetKey: { type: String, default: null, index: true }, // the website chat's public id (in the code the shop pastes)
     widgetOn: { type: Boolean, default: true },
     widgetColor: { type: String, default: "#5b47e0" },
+    // Numbers and limits the shop may choose
+    crm: {
+      dedupThreshold: { type: Number, default: 0.82 }, // how alike two names are before they are shown as duplicates (0.5 - 1)
+    },
+    analytics: {
+      engagement: { type: Schema.Types.Mixed, default: () => ({ parts: ["reactions", "comments", "shares", "saves"], per: "reach" }) },
+    },
+    security: {
+      requireMfa: { type: String, default: "off" }, // off | admins | everyone: who needs two-step login here
+    },
     ai: {
       enabled: { type: Boolean, default: true },
       autoConfirm: { type: Boolean, default: true }, // AI orders start as "confirmed" instead of "pending"

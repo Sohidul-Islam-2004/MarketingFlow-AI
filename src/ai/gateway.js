@@ -50,14 +50,19 @@ async function invalidate(org, ...tags) {
 }
 
 /* ---------- one model at a time gets only so many requests ---------- */
+// Somebody in a chat doesn't wait for minutes: after maxWait the next model, a template or a person takes over
 const busy = new Map();
-async function withModel(model, fn) {
+async function withModel(model, fn, maxWait = 120e3) {
   const m = busy.get(model._id) || { n: 0, wait: [] };
   busy.set(model._id, m);
   const max = model.maxConcurrency || 1;
   if (m.n >= max) {
     if (m.wait.length > 40) throw Object.assign(fail(503, "The AI is very busy"), { overload: true });
-    await new Promise((ok) => m.wait.push(ok));
+    await new Promise((ok, no) => {
+      const go = () => { clearTimeout(timer); ok(); };
+      const timer = setTimeout(() => { m.wait = m.wait.filter((x) => x !== go); no(Object.assign(fail(503, "The AI is very busy"), { overload: true })); }, maxWait);
+      m.wait.push(go);
+    });
   } else m.n++;
   try { return await fn(); } finally { const next = m.wait.shift(); if (next) next(); else m.n--; }
 }
@@ -73,7 +78,12 @@ async function selfHostedCost(ms) {
   return Math.round(costCache.perSecond * (ms / 1000) * 10000) / 10000;
 }
 
+const load = () => [...busy].map(([model, m]) => ({ model, active: m.n, waiting: m.wait.length }));
+
+// An answer the rules gave before any model was asked (AC 22)
+const ruleAnswer = (org, task, cache = "rule") => record(org, { task, costType: "rules", success: true, cache }).catch(() => {});
 async function record(org, row) {
+  require("../metrics").ai(row);
   await runSystem(() => AiUsageRecord.create({ organizationId: org, month: month(), userId: context()?.actor?.id || null, ...row })).catch((e) => console.warn("usage:", e.message));
 }
 
@@ -111,7 +121,7 @@ async function run(opts) {
   const models = closed ? [] : able;
 
   // 3. cache
-  const cacheable = t.cache > 0 && !opts.messages && !images.length;
+  const cacheable = t.cache > 0 && !opts.messages && !images.length && !opts.noCache;
   const key = cacheable ? `ai:${opts.globalCache ? "global" : org}:${task}:${prompt.version}:${models[0]?.version || models[0]?.name || "none"}:${hash(normalise(`${system}|${language}|${opts.user}`))}` : null;
   if (key && !fresh) {
     const hit = await cacheGet(key);
@@ -166,7 +176,7 @@ async function tryModel(org, opts, task, model, params, schema, language) {
   for (let round = 1; round <= 2; round++) {
     let r;
     try {
-      r = await withModel(model, () => model.adapter.chat({ ...params, messages, model: model.name, contextLength: model.contextLength, timeoutMs: opts.timeoutMs || model.timeoutMs }));
+      r = await withModel(model, () => model.adapter.chat({ ...params, messages, model: model.name, contextLength: model.contextLength, timeoutMs: opts.timeoutMs || model.timeoutMs }), opts.maxWaitMs || (TASKS[task].cap === "chat" ? AI.CHAT_WAIT_MS : AI.WAIT_MS));
     } catch (e) {
       await record(org, { task, providerKey: model.providerKey, model: model.name, success: false, error: e.message.slice(0, 200) });
       if (e.aiDown) registry.refresh();
@@ -235,4 +245,4 @@ const generate = (o) => run(o);
 const classify = (o) => run({ ...o, temperature: 0 });
 const chat = (o) => run(o);
 
-module.exports = { run, generate, classify, chat, embed, transcribe, invalidate, promptFor, ready: registry.ready, selfHostedCost, month, forgetPrompts: () => promptCache.clear() };
+module.exports = { ruleAnswer, load, cacheGet, cacheSet, run, generate, classify, chat, embed, transcribe, invalidate, promptFor, ready: registry.ready, selfHostedCost, month, forgetPrompts: () => promptCache.clear() };

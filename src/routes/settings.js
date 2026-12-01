@@ -3,12 +3,17 @@ const router = require("express").Router();
 const { Organization } = require("../models");
 const { handle, fail } = require("../lib/errors");
 const { toList } = require("../lib/utils");
+const { forgetSessions } = require("../middleware/auth");
 const { DEFAULT_ZONES, DISTRICT_NAMES, canonicalDistrict, findZone } = require("../lib/places");
 const { aiReady } = require("../lib/ai");
 const { setShopAI } = require("../services/aiSwitch");
 const { DEFAULT_INTRO } = require("../lib/intro");
+const gateway = require("../ai/gateway");
 const crypto = require("crypto");
 const { PUBLIC_BASE_URL } = require("../config");
+
+// Anything that changes what the AI may say: answers kept in the cache are forgotten
+router.use((req, res, next) => { if (req.method !== "GET") res.on("finish", () => { if (res.statusCode < 400) gateway.invalidate(req.org, "support").catch(() => {}); }); next(); });
 
 router.get("/", handle(async (req, res) => {
   const o = (await Organization.findById(req.org)).toObject(); // toObject: a workspace saved before a setting existed shows its default
@@ -17,7 +22,7 @@ router.get("/", handle(async (req, res) => {
     ai: { enabled: true, autoConfirm: true, tone: "friendly", handoffBelow: 60, knowledge: "", deliveryTime: "", handoffMessage: "", followUp: true, introOn: true, introText: "", ...(o.ai || {}), defaultIntro: DEFAULT_INTRO, ready: aiReady() },
     comments: { autoReply: true, sendDm: true, delaySec: 30, needApproval: false, hideSpam: false, blockedWords: [], ...(o.comments || {}) },
     zones: o.zones?.length ? o.zones : DEFAULT_ZONES,
-    commerce: o.commerce || {}, approvals: o.approvals || {}, support: o.support || {}, workspace: { timezone: o.timezone, currency: o.currency, country: o.country, uiLanguage: o.uiLanguage },
+    commerce: o.commerce || {}, approvals: o.approvals || {}, support: o.support || {}, crm: o.crm || {}, analytics: o.analytics || {}, security: o.security || {}, workspace: { timezone: o.timezone, currency: o.currency, country: o.country, uiLanguage: o.uiLanguage },
     usingDefaultZones: !o.zones?.length,
     districts: DISTRICT_NAMES,
   });
@@ -98,10 +103,36 @@ router.put("/commerce", handle(async (req, res) => {
   if (b.duplicateHours !== undefined) set.duplicateHours = n(b.duplicateHours, 0, 720, 48);
   if (b.returnDays !== undefined) set.returnDays = n(b.returnDays, 0, 365, 7);
   if (b.returnNeedsProof !== undefined) set.returnNeedsProof = !!b.returnNeedsProof;
+  if (Array.isArray(b.returnConditions)) { const CONDITIONS = require("../services/returns").CONDITIONS; set.returnConditions = b.returnConditions.filter((x) => CONDITIONS.includes(x)); if (!set.returnConditions.length) throw fail(400, "Choose at least one condition"); }
   if (b.refundApproval !== undefined) set.refundApproval = !!b.refundApproval;
   if (b.refundMfaOver !== undefined) set.refundMfaOver = n(b.refundMfaOver, 0, 1e9, 5000);
   if (Array.isArray(b.riskHold)) set.riskHold = b.riskHold.filter((x) => ["Medium", "High", "Critical"].includes(x)).concat(["High", "Critical"]).filter((x, i, a) => a.indexOf(x) === i); // High and Critical always wait for a person
   await Organization.updateOne({ _id: req.org }, { $set: Object.fromEntries(Object.entries(set).map(([k, v]) => [`commerce.${k}`, v])) });
+  res.json({ ok: true });
+}));
+// How duplicates are found, what "engagement" means, and who needs two-step login
+router.put("/crm", handle(async (req, res) => {
+  const x = Number(req.body.dedupThreshold);
+  if (!(x >= 0.5 && x <= 1)) throw fail(400, "Choose a number from 0.5 to 1");
+  await Organization.updateOne({ _id: req.org }, { $set: { "crm.dedupThreshold": Math.round(x * 100) / 100 } });
+  res.json({ ok: true });
+}));
+router.put("/analytics", handle(async (req, res) => {
+  const { ENGAGEMENT_PARTS, ENGAGEMENT_PER } = require("../services/metrics2");
+  const parts = [].concat(req.body.parts || []).filter((x) => ENGAGEMENT_PARTS.includes(x));
+  const per = String(req.body.per || "reach");
+  if (!parts.length || !ENGAGEMENT_PER.includes(per)) throw fail(400, "Choose what counts as engagement");
+  await Organization.updateOne({ _id: req.org }, { $set: { "analytics.engagement": { parts, per } } });
+  res.json({ ok: true });
+}));
+router.put("/security", handle(async (req, res) => {
+  const { need } = require("../platform/permissions");
+  need(req, "users.edit");
+  const v = String(req.body.requireMfa || "off");
+  if (!["off", "admins", "everyone"].includes(v)) throw fail(400, "Choose off, admins or everyone");
+  if (v !== "off" && !req.user.mfaOn) throw fail(400, "Turn on two-step login for yourself first", "MFA_SETUP");
+  await Organization.updateOne({ _id: req.org }, { $set: { "security.requireMfa": v } });
+  forgetSessions();
   res.json({ ok: true });
 }));
 router.put("/approvals", handle(async (req, res) => {

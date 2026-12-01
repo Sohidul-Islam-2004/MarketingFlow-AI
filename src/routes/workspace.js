@@ -40,6 +40,7 @@ onboarding.put("/workspace", handle(async (req, res) => {
   const set = pick(req.body, ["timezone", "currency", "country", "uiLanguage"]);
   if (set.timezone) { try { new Intl.DateTimeFormat("en", { timeZone: set.timezone }); } catch { throw fail(400, "Unknown time zone"); } }
   await M.Organization.updateOne({ _id: req.org }, set);
+  require("../lib/time").forget(req.org); // the other processes read it again within a minute
   forgetSessions();
   res.json({ ok: true });
 }));
@@ -321,6 +322,16 @@ me.put("/preferences", handle(async (req, res) => {
   for (const k of ["quietFrom", "quietTo"]) if (d[k] && !/^\d{2}:\d{2}$/.test(d[k])) throw fail(400, "Write times like 22:00");
   res.json(await M.NotificationPreference.findOneAndUpdate({ organizationId: req.org, userId: req.user.id }, d, { upsert: true, new: true }).lean());
 }));
+// Filters somebody saved for a page (ads, calendar, analytics): only for this person
+me.get("/filters", handle(async (req, res) => res.json(await M.SavedFilter.find({ organizationId: req.org, userId: req.user.id, ...(req.query.page ? { page: String(req.query.page) } : {}) }).sort({ name: 1 }).limit(60).lean())));
+me.post("/filters", handle(async (req, res) => {
+  const name = String(req.body.name || "").trim().slice(0, 60), page = String(req.body.page || "").trim().slice(0, 30), f = req.body.filter;
+  if (!name || !page || !f || typeof f !== "object" || Array.isArray(f)) throw fail(400, "Write a name");
+  const filter = Object.fromEntries(Object.entries(f).filter(([k, v]) => /^\w{1,30}$/.test(k) && ["string", "number", "boolean"].includes(typeof v) && v !== "").slice(0, 20).map(([k, v]) => [k, String(v).slice(0, 100)]));
+  if ((await M.SavedFilter.countDocuments({ organizationId: req.org, userId: req.user.id })) >= 60) throw fail(400, "At most 60 saved filters");
+  res.json(await M.SavedFilter.findOneAndUpdate({ organizationId: req.org, userId: req.user.id, page, name }, { filter }, { upsert: true, new: true }).lean());
+}));
+me.delete("/filters/:id", handle(async (req, res) => { const r = await M.SavedFilter.deleteOne({ _id: req.params.id, organizationId: req.org, userId: req.user.id }); if (!r.deletedCount) throw fail(404, "Not found"); res.json({ ok: true }); }));
 me.put("/language", handle(async (req, res) => { await runSystem(() => M.User.updateOne({ _id: req.user.id }, { language: req.body.language === "bn" ? "bn" : "en" })); forgetSessions(); res.json({ ok: true }); }));
 
 module.exports = { onboarding, workspaces, team, agency, billing, approvalRoutes, automation, auditRoutes, governanceRoutes, me };

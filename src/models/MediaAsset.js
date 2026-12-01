@@ -9,6 +9,9 @@ const mediaAssetSchema = new Schema(
     kind: { type: String, default: "image" }, // image | video
     mimeType: String,
     size: Number,
+    width: { type: Number, default: 0 },
+    height: { type: Number, default: 0 },
+    durationSec: { type: Number, default: null },
     file: String, // file name inside /uploads
     url: { type: String, required: true }, // "/uploads/abc.jpg"
   },
