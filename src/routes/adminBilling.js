@@ -26,7 +26,7 @@ const PAGE = 50;
 // rows of several workspaces with the workspace's name
 async function named(rows) {
   const orgs = await M.Organization.find({ _id: { $in: [...new Set(rows.map((r) => r.organizationId))] } }).select("name").lean();
-  return rows.map((r) => ({ ...r, workspace: orgs.find((o) => o._id === r.organizationId)?.name || (r.organizationId === "platform" ? "Platform" : r.customerName || "(deleted workspace)") }));
+  return rows.map((r) => ({ ...r, gone: !orgs.some((o) => o._id === r.organizationId) || undefined, workspace: orgs.find((o) => o._id === r.organizationId)?.name || (r.organizationId === "platform" ? "Platform" : r.customerName || "(deleted workspace)") }));
 }
 // About one customer: the customer's own audit log shows it too
 const log = (req, action, o = {}) => audit(o.org || "platform", action, { actor: req.user, ip: req.ip, requestId: req.requestId, ...o });

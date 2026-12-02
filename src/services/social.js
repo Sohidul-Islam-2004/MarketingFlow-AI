@@ -88,7 +88,7 @@ async function connectWhatsApp(org, { phoneNumberId, wabaId, token }, user) {
   if (!/^\d{6,}$/.test(String(phoneNumberId || ""))) throw fail(400, "Write the Phone number ID from WhatsApp Manager");
   if (!String(token || "").trim()) throw fail(400, "Paste the access token");
   if (await runSystem(() => WhatsAppNumber.exists({ phoneNumberId, organizationId: { $ne: org } }))) throw fail(409, "This number is connected to another workspace");
-  const r = await graph(`/${phoneNumberId}`, { token, params: { fields: "display_phone_number,verified_name" } });
+  const r = await graph(`/${phoneNumberId}`, { token, params: { fields: "display_phone_number,verified_name" } }).catch((e) => { throw e.refused ? fail(400, `Meta did not accept this: ${e.message}`) : e; });
   await WhatsAppNumber.findOneAndUpdate({ organizationId: org, phoneNumberId }, { wabaId: wabaId || "", display: r.display_phone_number, name: r.verified_name, token: encrypt(token), status: "Connected", lastError: "" }, { upsert: true });
   if (wabaId) await graph(`/${wabaId}/subscribed_apps`, { token, method: "POST" }).catch(() => {});
   await audit(org, "whatsapp.connected", { entity: "WhatsAppNumber", entityId: phoneNumberId, summary: r.display_phone_number, actor: user });

@@ -29,7 +29,7 @@ async function graph(path, { token, params = {}, method = "GET", body, base = GR
   if (!res.ok || json.error) {
     if ([4, 17, 32, 613, 80000, 80001, 80002, 80003, 80004, 80006, 80014].includes(json.error?.code)) await outbound.pause("meta", currentOrg(), 60); // Meta: too many calls
     const e = json.error || {};
-    throw fail(502, e.error_user_msg || e.message || `Facebook API error ${res.status}`);
+    throw Object.assign(fail(502, e.error_user_msg || e.message || `Facebook API error ${res.status}`), { refused: res.status < 500 && ![4, 17, 32, 613].includes(e.code) }); // refused = Meta answered "no" (a wrong token or id)
   }
   return json;
 }

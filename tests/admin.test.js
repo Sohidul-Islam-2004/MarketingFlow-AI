@@ -294,6 +294,6 @@ test("a deleted customer: logins and data go, books and audit stay", async () =>
   await admin.ok("DELETE", `/api/admin/customers/${org}`, { confirmName: name });
   await B.refused("GET", "/api/auth/me", undefined, 401);
   await admin.refused("GET", `/api/admin/customers/${org}`, undefined, 404);
-  assert.ok((await admin.get(`/api/admin/payments?org=${org}`)).rows.every((p) => p.customerName === name));
+  assert.ok((await admin.get(`/api/admin/payments?org=${org}`)).rows.every((p) => p.customerName === name && p.gone), "no link to a page that is gone");
   assert.ok((await admin.get(`/api/admin/audit?org=${org}`)).total > 0);
 });

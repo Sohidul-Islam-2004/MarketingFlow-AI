@@ -452,6 +452,13 @@ test("the workspace can ask its admins for two-step login", async () => {
   await c.put("/api/settings/security", { requireMfa: "everyone" });
 });
 
+test("a brand's logo is a picture of this shop's library, and a half edit keeps it", async () => {
+  for (const logoUrl of ["https://example.com/logo.png", "a".repeat(24), "x"]) await A.no(400, "POST", "/api/brand/brands", { name: "Logo", logoUrl });
+  const b = await A.post("/api/brand/brands", { name: "Logo", logoUrl: "/photos/abc" });
+  assert.equal((await A.put(`/api/brand/brands/${b._id}`, { name: "Logo 2" })).logoUrl, "/photos/abc");
+  assert.equal((await A.put(`/api/brand/brands/${b._id}`, { logoUrl: "" })).logoUrl, "");
+});
+
 test("a new password doesn't replace the second step (last: it locks this login)", async () => {
   const s = await A.post("/api/auth/mfa/setup");
   await A.post("/api/auth/mfa/confirm", { code: totp(s.secret) });

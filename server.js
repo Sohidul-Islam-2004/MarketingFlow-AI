@@ -64,7 +64,7 @@ app.use(systemRouteFor(["/pay/", "/webhooks/payments/", "/webhooks/courier/", "/
 app.use("/api/auth", noOperators, auditRequests, systemRoute, require("./src/routes/auth"));
 // The chat bubble on shops' own websites (public/widget.js) + a page to try it
 app.use("/api/widget", systemRoute, require("./src/routes/widget"));
-app.get("/chat-test/:key", (req, res) => { res.setHeader("Content-Type", "text/html; charset=utf-8"); res.end(`<!doctype html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Website chat test</title>
+app.get("/chat-test/:key", (req, res) => { res.setHeader("Content-Type", "text/html; charset=utf-8"); res.end(`<!doctype html><html lang="bn"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" href="data:,"><title>Website chat test</title>
 <style>body{font-family:system-ui,sans-serif;max-width:640px;margin:60px auto;padding:0 20px;color:#334;line-height:1.6}code{background:#f1f2f6;padding:2px 6px;border-radius:6px}</style></head>
 <body><h2>Your website chat</h2><p>This page shows the chat bubble the way your website will. Press the button at the bottom right and write like a customer.</p>
 <p class="small">Messages appear in MarketingFlow → Inbox as <b>Website</b>.</p>

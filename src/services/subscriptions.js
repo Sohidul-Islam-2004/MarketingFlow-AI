@@ -292,7 +292,7 @@ async function dashboard(now = new Date()) {
       totals: { customers: list.length, newCustomers7d: list.filter((c) => now - new Date(c.createdAt) < 7 * DAY).length, activeSubscriptions: n("active") + n("trial"), paidActive: n("active"), trials: n("trial"), expiredSubscriptions: n("expired"), grace: n("grace"), suspended: n("suspended"), connectedPages: pages },
       revenue: { thisMonth: month.total, last30Days: last30.total, total: paid.total, refunded: refunded.total, pendingCount: pending.n, pendingAmount: pending.total, monthly: months.map((m) => ({ month: m, total: money.add(perMonth.find((x) => x._id === m)?.total || 0) })) },
       expiringSoon: list.filter((c) => ["trial", "active"].includes(c.state) && c.daysLeft != null && c.daysLeft <= 7).sort((a, b) => a.daysLeft - b.daysLeft).map((c) => ({ _id: c._id, name: c.name, planName: c.planName, state: c.state, expiresAt: c.expiresAt, daysLeft: c.daysLeft })),
-      recentPayments: recent, openAlerts: alerts,
+      recentPayments: recent.map((p) => ({ ...p, gone: !all.some((c) => c._id === p.organizationId) || undefined })), openAlerts: alerts,
     };
   });
 }

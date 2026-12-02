@@ -72,13 +72,13 @@ export function ask(title, fields, { values = {}, label = "Save", wide = false, 
 }
 
 /* ---------- list + add + edit + delete ---------- */
-export async function resource(root, { title, sub, api, columns, fields = [], addLabel = "Add", actions = {}, rowActions = () => "", top = "", perm, canDelete = true, wide = false, load, emptyText, onSaved, rows: pick = (x) => x, values = (x) => x, beforeSave = (x) => x }) {
+export async function resource(root, { title, sub, api, columns, fields = [], addLabel = "Add", actions = {}, rowActions = () => "", locked = () => false, top = "", perm, canDelete = true, wide = false, load, emptyText, onSaved, rows: pick = (x) => x, values = (x) => x, beforeSave = (x) => x }) {
   let rows = [];
   const edit = perm ? can(perm) : true;
   const getFields = async (row) => (typeof fields === "function" ? fields(row) : fields);
   const draw = async () => {
     rows = pick(await get(load || api));
-    root.innerHTML = head(title, sub, (edit && fields ? btn("add", addLabel) : "") + top) + card("", table([...columns, ["", (r) => `<div class="row kit-actions">${rowActions(r)}${edit && fields ? btn("edit", "Edit", "sm light", { id: r._id }) : ""}${edit && canDelete ? btn("remove", "Delete", "sm light", { id: r._id }) : ""}</div>`]], rows, { emptyText: t(emptyText || "Nothing here yet") }));
+    root.innerHTML = head(title, sub, (edit && fields ? btn("add", addLabel) : "") + top) + card("", table([...columns, ["", (r) => `<div class="row kit-actions">${rowActions(r)}${edit && fields && !locked(r) ? btn("edit", "Edit", "sm light", { id: r._id }) : ""}${edit && canDelete && !locked(r) ? btn("remove", "Delete", "sm light", { id: r._id }) : ""}</div>`]], rows, { emptyText: t(emptyText || "Nothing here yet") }));
   };
   onAction(root, {
     add: async () => { const f = await getFields(null); ask(addLabel, f, { wide, save: async (d) => { const r = await post(api, beforeSave(d)); toast(t("Saved")); onSaved?.(r); await draw(); } }); },
